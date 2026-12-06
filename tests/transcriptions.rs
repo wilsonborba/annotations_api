@@ -710,3 +710,227 @@ async fn event_stream_resumes_after_the_cursor_without_duplicates() {
     assert_eq!(ids(&text), vec![2]);
     assert!(text.contains("cancelled"));
 }
+
+#[test]
+fn paddle_ocr_ctc_decode_and_ink_line_preprocessing() {
+    use annotations_api::domain::paddle_ocr::{decode_ctc, parse_ink_lines, preprocess_bgr_nchw};
+
+    let dict = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    let vocab = dict.len() + 2; // blank=0, a=1, b=2, c=3, space=4
+    // Frames: a, a, blank, b, space, c
+    let frames = [1usize, 1, 0, 2, 4, 3];
+    let mut probs = vec![-10.0f32; frames.len() * vocab];
+    for (t, &idx) in frames.iter().enumerate() {
+        probs[t * vocab + idx] = 10.0;
+    }
+    assert_eq!(
+        decode_ctc(&probs, frames.len(), vocab, &dict).unwrap(),
+        "ab c"
+    );
+
+    let doc = json!({
+        "page": {"width": 1000, "background": {"kind": "blank"}},
+        "items": [
+            {"id": "s2", "kind": "stroke", "tool": "round", "brush_version": 1,
+                "width": 2, "color": "#000000FF", "opacity": 1,
+                "samples": {"count": 2, "data": "AQAUFBQUAAo"},
+                "nodes": [{"x": 1000, "y": 5000, "mode": "independent", "corner": false, "sample": 0},
+                          {"x": 4000, "y": 5200, "mode": "independent", "corner": false, "sample": 1}]},
+            {"id": "sh1", "kind": "shape", "shape": "rectangle", "x": 10, "y": 10, "width": 80, "height": 20,
+                "width_stroke": 2},
+        ]
+    });
+    let lines = parse_ink_lines(&doc);
+    assert_eq!(lines.len(), 2);
+    let (tensor_w, data) = preprocess_bgr_nchw(&lines[0]);
+    assert!((320..=3200).contains(&tensor_w));
+    assert_eq!(data.len(), 3 * 48 * tensor_w);
+    assert!(data.iter().all(|v| (-1.01..=1.01).contains(v)));
+}
+
+struct CapabilityCloudDouble;
+impl CloudExecution for CapabilityCloudDouble {
+    fn supports(&self, _model_version: &str) -> bool {
+        true
+    }
+    fn requires_cloud_capability(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn cloud_runtime_checks_cloud_capability_and_enforces_account_concurrency_limit() {
+    let (mut store, _) = setup().await;
+    store.execution = Arc::new(CapabilityCloudDouble);
+    // Register a release WITH `cloud` capability (`v-cloud`) while `v1` lacks `cloud`.
+    let cloud_manifest: models::Manifest = serde_json::from_value(json!({
+        "release_id": "v-cloud", "code_revision": "rev", "dataset_snapshot_id": "snap",
+        "source_checkpoint": "ckpt",
+        "artifacts": [{"platform": "linux", "fsm_reference": "models/v-cloud",
+            "size": 10, "sha256": "1".repeat(64)}],
+        "languages": ["en"], "capabilities": ["handwriting", "cloud"], "metrics": {"en": {"cer": 0.1}}
+    }))
+    .unwrap();
+    models::register(&store.db, cloud_manifest).await.unwrap();
+    models::activate(&store.db, "v-cloud").await.unwrap();
+
+    sqlx::query("INSERT INTO owners(id,display_name) VALUES($1,'') ON CONFLICT(id) DO NOTHING")
+        .bind(B)
+        .execute(&store.db)
+        .await
+        .unwrap();
+
+    let router = self::router(store.clone());
+    let alice_no_cloud = download(&router, A, "v1").await;
+    let mut blocked_body = local_run(&alice_no_cloud, json!({"source_hash": "h-nocloud"}));
+    blocked_body["mode"] = json!("cloud");
+    let blocked = create(&router, A, blocked_body).await;
+    assert_eq!(blocked.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(blocked.body["code"], "cloud_execution_unavailable");
+
+    let alice_cloud = download(&router, A, "v-cloud").await;
+    let mut run_ids = Vec::new();
+    for i in 0..2 {
+        let r = create(
+            &router,
+            A,
+            json!({
+                "download_id": alice_cloud, "model_version": "v-cloud",
+                "language": "en", "mode": "cloud",
+                "source_hash": format!("h-conc-{i}"), "ink": ink()
+            }),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+        run_ids.push(r.body["run_id"].as_str().unwrap().to_string());
+    }
+    // 3rd live cloud run for Alice is rejected by the per-account concurrency limit.
+    let overflow = create(
+        &router,
+        A,
+        json!({
+            "download_id": alice_cloud, "model_version": "v-cloud",
+            "language": "en", "mode": "cloud",
+            "source_hash": "h-conc-overflow", "ink": ink()
+        }),
+    )
+    .await;
+    assert_eq!(overflow.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(overflow.body["code"], "cloud_concurrency_limit");
+
+    // Bob's independent concurrency budget is unaffected.
+    let bob_cloud = download(&router, B, "v-cloud").await;
+    let bob_run = create(
+        &router,
+        B,
+        json!({
+            "download_id": bob_cloud, "model_version": "v-cloud",
+            "language": "en", "mode": "cloud",
+            "source_hash": "h-bob-1", "ink": ink()
+        }),
+    )
+    .await;
+    assert_eq!(bob_run.status, StatusCode::CREATED, "{}", bob_run.body);
+
+    // Cancelling one of Alice's runs frees a slot for a new cloud run.
+    let cancelled = call(
+        &router,
+        "DELETE",
+        &format!("/me/transcriptions/{}/execution", run_ids[0]),
+        Some(A),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(cancelled.status, StatusCode::OK);
+    let next = create(
+        &router,
+        A,
+        json!({
+            "download_id": alice_cloud, "model_version": "v-cloud",
+            "language": "en", "mode": "cloud",
+            "source_hash": "h-conc-after-cancel", "ink": ink()
+        }),
+    )
+    .await;
+    assert_eq!(next.status, StatusCode::CREATED, "{}", next.body);
+}
+
+#[tokio::test]
+async fn paddle_cloud_runtime_rejects_missing_or_corrupt_fsm_archive_without_completing() {
+    use annotations_api::dal::execution::PaddleCloudRuntime;
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+
+    let dylib = Path::new("/usr/lib/x86_64-linux-gnu/libonnxruntime.so");
+    if !dylib.is_file() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = PaddleCloudRuntime::try_new(dylib, tmp.path()).unwrap();
+    let (mut store, _) = setup().await;
+    store.execution = Arc::new(Arc::new(runtime));
+
+    // Upload corrupted bytes (fails size/hash check) to fixture FSM.
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(b"not-a-tar").unwrap();
+    let bad_bytes = enc.finish().unwrap();
+    let bad_path = tmp.path().join("bad.tar.gz");
+    std::fs::write(&bad_path, &bad_bytes).unwrap();
+    let file = store
+        .files
+        .upload_path(
+            &bad_path,
+            "bad.tar.gz",
+            "application/gzip",
+            "model-releases",
+            bad_bytes.len() as i64,
+        )
+        .await
+        .unwrap();
+    let cloud_manifest: models::Manifest = serde_json::from_value(json!({
+        "release_id": "v-bad-cloud", "code_revision": "rev", "dataset_snapshot_id": "snap",
+        "source_checkpoint": "ckpt",
+        "artifacts": [{"platform": "linux", "fsm_reference": file.key,
+            "size": file.size_bytes, "sha256": "f".repeat(64)}],
+        "languages": ["en"], "capabilities": ["handwriting", "cloud"], "metrics": {"en": {"cer": 0.1}}
+    }))
+    .unwrap();
+    models::register(&store.db, cloud_manifest).await.unwrap();
+    models::activate(&store.db, "v-bad-cloud").await.unwrap();
+
+    let router = self::router(store.clone());
+    let dl = download(&router, A, "v-bad-cloud").await;
+    let r = create(
+        &router,
+        A,
+        json!({
+            "download_id": dl, "model_version": "v-bad-cloud",
+            "language": "en", "mode": "cloud",
+            "source_hash": "h-corrupt", "ink": ink()
+        }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let run_id = r.body["run_id"].as_str().unwrap().to_string();
+
+    // Wait briefly for the spawned worker to detect SHA mismatch and stop cleanly.
+    for _ in 0..30 {
+        let cur = call(
+            &router,
+            "GET",
+            &format!("/me/transcriptions/{run_id}"),
+            Some(A),
+            None,
+            None,
+        )
+        .await;
+        if cur.body["status"] != "registered" {
+            assert_eq!(cur.body["status"], "cancelled");
+            assert!(cur.body["result"].is_null());
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("Corrupt model cloud run never terminated cleanly");
+}
