@@ -1,6 +1,6 @@
 [package]
 name = "annotations-api"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 
 [lib]
@@ -32,6 +32,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+tar = "0.4"
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-21"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

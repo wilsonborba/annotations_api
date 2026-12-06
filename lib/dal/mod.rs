@@ -111,7 +111,13 @@ impl Store {
                 http.clone(),
             ),
             reports: reports::HttpReports::client(settings.reports_url, http.clone()),
-            execution: execution::none(),
+            execution: match execution::PaddleCloudRuntime::try_new(
+                settings.ort_dylib_path,
+                settings.model_cache_dir,
+            ) {
+                Some(rt) => Arc::new(Arc::new(rt)),
+                None => execution::none(),
+            },
             http,
         })
     }

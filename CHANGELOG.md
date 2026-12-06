@@ -1,3 +1,9 @@
+## [2.1.0] - 2026-12-07
+
+### 🚀 Features
+
+- *(transcriptions)* Implement `PaddleCloudRuntime` (`ort` dynamic ONNX Runtime, stroke/shape rasterization, bounded workers, per-account concurrency limits, stage events and cooperative cancellation) (#42)
+
 ## [2.0.0] - 2026-12-06
 
 ### 🚀 Features

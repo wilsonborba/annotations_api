@@ -171,6 +171,10 @@ pub struct TranscriptionLimits {
     pub event_poll: std::time::Duration,
     /// Keep-alive comment interval of the event stream.
     pub keep_alive: std::time::Duration,
+    /// Maximum concurrent cloud transcription runs owned by one account.
+    pub max_cloud_concurrent: i64,
+    /// Maximum concurrent cloud transcription inference workers across the process.
+    pub max_cloud_workers: usize,
 }
 /// Default transcription bounds. The keep-alive matches the log stream.
 pub const TRANSCRIPTION_LIMITS: TranscriptionLimits = TranscriptionLimits {
@@ -178,6 +182,8 @@ pub const TRANSCRIPTION_LIMITS: TranscriptionLimits = TranscriptionLimits {
     event_batch: 100,
     event_poll: std::time::Duration::from_secs(1),
     keep_alive: std::time::Duration::from_secs(15),
+    max_cloud_concurrent: 2,
+    max_cloud_workers: 2,
 };
 /// Bounds of correction feedback (`POST /me/transcriptions/{run_id}/feedback`) and of
 /// the training command line.
@@ -258,6 +264,10 @@ pub struct Settings {
     pub certifications_url: String,
     /// Server-held Certifications service key (`CERTIFICATIONS_SERVICE_KEY`). Never exposed to clients.
     pub certifications_service_key: String,
+    /// Dynamic ONNX Runtime library path for optional cloud transcription.
+    pub ort_dylib_path: String,
+    /// Cache directory for unpacked model release weights used by cloud workers.
+    pub model_cache_dir: String,
     pub host: String,
     pub port: u16,
     pub development: bool,
@@ -288,6 +298,11 @@ impl Settings {
             plane_workspace: env("PLANE_WORKSPACE", "asodya"),
             certifications_url: env("CERTIFICATIONS_URL", ""),
             certifications_service_key: env("CERTIFICATIONS_SERVICE_KEY", ""),
+            ort_dylib_path: env(
+                "ORT_DYLIB_PATH",
+                "/usr/lib/x86_64-linux-gnu/libonnxruntime.so",
+            ),
+            model_cache_dir: env("MODEL_CACHE_DIR", "var/models"),
             host: env("HOST", "127.0.0.1"),
             port: env("PORT", "8111").parse().unwrap_or(8111),
             development: env("DEVELOPMENT_MODE", "false").parse().unwrap_or(false),

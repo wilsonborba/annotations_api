@@ -13,6 +13,7 @@ use crate::{
     core::{self, NOTE_LIMITS, TRANSCRIPTION_LIMITS},
     dal::{
         Store,
+        execution::CloudJob,
         transcriptions::{self as repository, EventRow, NewRun, ResultRow, RunRow},
     },
     domain::{
@@ -176,7 +177,20 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<(Value, bool)> 
             "The model release does not support this language",
         ));
     }
-    if mode == "cloud" && !store.execution.supports(model_version) {
+    let cloud_ready = if mode == "cloud" {
+        if !store.execution.supports(model_version) {
+            false
+        } else if store.execution.requires_cloud_capability() {
+            repository::cloud_artifact(&store.db, model_version)
+                .await?
+                .is_some()
+        } else {
+            true
+        }
+    } else {
+        true
+    };
+    if mode == "cloud" && !cloud_ready {
         return Err(NoteError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "cloud_execution_unavailable",
@@ -243,8 +257,19 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<(Value, bool)> 
     if let Some(run_id) = repository::reusable(&store.db, owner, &hash).await? {
         return Ok((get(store, owner, &run_id).await?, false));
     }
+    if mode == "cloud"
+        && repository::active_cloud_count(&store.db, owner).await?
+            >= TRANSCRIPTION_LIMITS.max_cloud_concurrent
+    {
+        return Err(NoteError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "cloud_concurrency_limit",
+            "Too many concurrent cloud transcription runs for this account",
+        ));
+    }
     let run_id = core::id();
     let ink_document_id = format!("transcription-ink-{run_id}");
+    let has_ink = ink.is_some();
     if let Some((version, document)) = ink {
         store
             .docs
@@ -283,7 +308,7 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<(Value, bool)> 
         },
     )
     .await;
-    if !matches!(inserted, Ok(true)) && ink.is_some() {
+    if !matches!(inserted, Ok(true)) && has_ink {
         // Nothing references the document of a run that was not stored.
         let _ = store.docs.delete(&ink_document_id).await;
     }
@@ -292,6 +317,18 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<(Value, bool)> 
             .await?
             .ok_or_else(|| NoteError::from(core::Error::unavailable()))?;
         return Ok((get(store, owner, &run_id).await?, false));
+    }
+    if mode == "cloud" {
+        store.execution.enqueue(
+            store.clone(),
+            CloudJob {
+                run_id: run_id.clone(),
+                owner_id: owner.to_string(),
+                model_version: model_version.to_string(),
+                language: language.to_string(),
+                ink_document_id: has_ink.then(|| ink_document_id.clone()),
+            },
+        );
     }
     Ok((get(store, owner, &run_id).await?, true))
 }
@@ -494,6 +531,7 @@ async fn replay(
 /// or cancelled run stays as it is; inputs, events and the saved draft are never deleted.
 pub async fn cancel(store: &Store, owner: &str, run_id: &str) -> R<Value> {
     let run = own(store, owner, run_id).await?;
+    store.execution.cancel(&run.run_id);
     if run.status == "registered" {
         repository::cancel(&store.db, &run.run_id, core::now()).await?;
     }

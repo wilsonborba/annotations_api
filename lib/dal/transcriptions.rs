@@ -243,3 +243,44 @@ pub async fn last_seq(db: &AnyPool, run_id: &str) -> Result<i64> {
     .await?
     .try_get("seq")?)
 }
+/// Record an execution stage only while the run stays `registered`.
+pub async fn append_stage(db: &AnyPool, run_id: &str, stage: &str, now: i64) -> Result<bool> {
+    let mut tx = db.begin().await?;
+    let active =
+        sqlx::query("SELECT 1 FROM transcription_runs WHERE run_id=$1 AND status='registered'")
+            .bind(run_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some();
+    if !active {
+        return Ok(false);
+    }
+    add_event(&mut tx, run_id, stage, now).await?;
+    sqlx::query("UPDATE transcription_runs SET updated_at=$1 WHERE run_id=$2")
+        .bind(now)
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+/// Number of currently running cloud transcription runs owned by `owner`.
+pub async fn active_cloud_count(db: &AnyPool, owner: &str) -> Result<i64> {
+    Ok(sqlx::query(
+        "SELECT COUNT(*) AS n FROM transcription_runs WHERE owner_id=$1 AND mode='cloud' AND status='registered'",
+    )
+    .bind(owner)
+    .fetch_one(db)
+    .await?
+    .try_get("n")?)
+}
+/// Linux server artifact (`fsm_reference`, `sha256`, `size`) when a model release has `cloud` capability.
+pub async fn cloud_artifact(db: &AnyPool, version: &str) -> Result<Option<(String, String, i64)>> {
+    let row = sqlx::query(
+        "SELECT a.fsm_reference, a.sha256, a.size FROM model_artifacts a JOIN model_capabilities c ON c.version=a.version AND c.capability='cloud' JOIN model_releases r ON r.version=a.version WHERE a.version=$1 AND a.platform='linux' AND r.status <> 'draft'",
+    )
+    .bind(version)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|r| (r.get("fsm_reference"), r.get("sha256"), r.get("size"))))
+}
