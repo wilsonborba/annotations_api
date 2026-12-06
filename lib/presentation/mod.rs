@@ -1,6 +1,18 @@
+pub mod admin;
+pub mod app_downloads;
+pub mod cli;
+pub mod content_jobs;
+pub mod discovery;
+pub mod files;
+pub mod logs;
 pub mod media;
+pub mod models;
+pub mod notes;
+pub mod plane_tasks;
 mod posts;
+pub mod projects;
 mod rooms;
+pub mod transcriptions;
 use crate::{
     core::Result,
     domain::{App, schemas},
@@ -12,6 +24,7 @@ use axum::{
 };
 pub fn router(app: App) -> Router {
     Router::new()
+        .route("/logs/stream", get(logs::stream))
         .route(
             "/health",
             get(|| async { Json(serde_json::json!({"status":"ok"})) }),
@@ -23,8 +36,20 @@ pub fn router(app: App) -> Router {
             post(publish),
         )
         .merge(posts::routes())
+        .merge(discovery::routes())
+        .merge(models::routes())
+        .merge(notes::routes())
+        .merge(files::routes())
+        .merge(app_downloads::routes())
+        .merge(projects::routes())
         .merge(media::routes())
         .merge(rooms::routes())
+        .merge(transcriptions::routes())
+        .merge(content_jobs::routes())
+        .merge(plane_tasks::routes())
+        .merge(admin::routes())
+        // Every `/admin` route, old and new, needs the administrator access level.
+        .layer(axum::middleware::from_fn(admin::guard))
         .layer(axum::middleware::map_response(
             |mut response: axum::response::Response| async move {
                 response
@@ -33,6 +58,7 @@ pub fn router(app: App) -> Router {
                 response
             },
         ))
+        .layer(axum::middleware::from_fn(logs::request_log))
         .with_state(app)
 }
 async fn ready(State(app): State<App>) -> Result<Json<serde_json::Value>> {

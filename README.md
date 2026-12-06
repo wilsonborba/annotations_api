@@ -22,6 +22,31 @@ validated body. Interface language is independent of content language. Additiona
 language catalog entries are possible without a schema change. Normal accounts
 cannot publish in this release. No frontend editor or administration UI exists.
 
+## v2 note documents
+
+The families `note-original`, `note-typed` and `instant-room` are registered as schema
+versions through the admin schema routes (payloads in `tests/fixtures/document_schema/families/`).
+`lib/domain/note_documents.rs` validates every nested item before a document write:
+required fields, allowed kinds and variants, unique ids, finite numbers, page bounds,
+group members, group cycles and managed file ids of the owner. Unknown kinds or fields
+are rejected with a stable error code. A registry entry alone cannot add a version:
+drafting a note family version without validator code is rejected. Limits are in
+`lib/core` (`NOTE_LIMITS`). Canonical cases and the case format are in
+`tests/fixtures/document_schema/`.
+
+## Training feedback
+
+Correction feedback of a completed transcription run (`POST /me/transcriptions/{run_id}/feedback`)
+is validated against the published `training-feedback` schema (payload in the same
+`families/` folder) and the bounds in `TRAINING_LIMITS` before it is stored. Stored
+events are untrusted training input: `received`, or `flagged` for a second copy of an
+earlier example of the run. Nothing sets `approved_for_training` automatically.
+Examples stay until an administrator removes them; deleting a note keeps them.
+The server command line is the only way out and the only removal:
+
+    annotations-api training export [--include-flagged] > examples.jsonl
+    annotations-api training remove --run <run_id> | --note <note_id> | --account <account_id>
+
 ## Setup and operations
 
 1. Create the dedicated PostgreSQL database `asodya_annotations` and a least-privilege
@@ -59,6 +84,12 @@ Supported blocks: heading, paragraph, quote, list, image, link, source, YouTube,
 external PDF, and an individual public Reports embed. Persistent PDFs remain links;
 persistent image uploads use FSM. Private JSON is never placed in the public cache.
 
+Every `/admin` route also checks the central access level in `X-Access-Level`
+(administrator is `1`); other callers get 403 `admin_required`. The gateway sets this
+header; a trusted LAN caller sends it itself. `/admin/notes`, `/admin/projects` and
+`/admin/files` manage notes, projects and files of any owner with the same rules as
+the owner routes. Only their create bodies name an existing `owner_id`.
+
 Catalog owners may carry a `url`. Each public article returns one `author` with
 `id`, `name` and `url`; publication channels are separate from the author.
 
@@ -86,3 +117,23 @@ without reading `.env`. Populate it with the explicit demo command above, changi
 the base URL to `http://127.0.0.1:18111`. The fixture is ephemeral and must not be
 installed or exposed as a production service. Real storage provisioning and live
 acceptance are tracked separately in issues #12 and #13.
+
+
+## Backend live logs
+
+`core/logs` provides debug, info, warning and error functions and formats each event
+as `<RFC3339 timestamp> <LEVEL> <app> <module> <message>`. Debug is development-only;
+info, warning and error are always enabled. Credentials are redacted before the same
+line is written to stderr (journald) and the bounded in-process broadcast stream.
+No local log files are created. Request logs omit queries, headers and bodies.
+
+LAN operators use `GET /logs/stream` (SSE, no backend authentication). Keep the
+service on its existing private listener. Public clients use the gateway's admin-only
+`/apps/annotations/v1/logs/stream`. Slow consumers receive a `gap` event instead of
+unbounded buffering; there is no replay or persistence in this service.
+
+Only api_for_apps records streams in appdb. Its deliberate safety locks stop one
+recording after 30 minutes and purge saved rows older than 15 days. This backend
+never connects to appdb or changes its schema.
+
+Set `DEVELOPMENT_MODE=true` only in a development environment to enable debug logs.
