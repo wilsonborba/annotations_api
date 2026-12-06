@@ -146,6 +146,8 @@ fn couch_down() -> Documents {
             plane_workspace: String::new(),
             certifications_url: String::new(),
             certifications_service_key: String::new(),
+            ort_dylib_path: String::new(),
+            model_cache_dir: String::new(),
             host: String::new(),
             port: 0,
             development: false,
