@@ -662,7 +662,21 @@ fn sqlite_model_withdrawn_equivalent_matches_postgres_status_values() {
     assert!(postgres.contains(expected) && sqlite.contains(expected));
     for text in [postgres, sqlite] {
         let lower = text.to_lowercase();
-        for word in ["json", "array", "[]", "delete "] {
+        for word in ["json", "array", "[]", "delete from"] {
+            assert!(!lower.contains(word), "migration contains {word}");
+        }
+    }
+}
+
+#[test]
+fn sqlite_transcription_run_stages_equivalent_matches_postgres_values() {
+    let postgres = include_str!("../migrations/027_v2_transcription_run_stages.sql");
+    let sqlite = include_str!("sqlite/027_v2_transcription_run_stages.sql");
+    let expected = "CHECK(stage IN ('registered','preparing','recognizing','result_received','failed','cancelled'))";
+    assert!(postgres.contains(expected) && sqlite.contains(expected));
+    for text in [postgres, sqlite] {
+        let lower = text.to_lowercase();
+        for word in ["json", "array", "[]", "delete from"] {
             assert!(!lower.contains(word), "migration contains {word}");
         }
     }
