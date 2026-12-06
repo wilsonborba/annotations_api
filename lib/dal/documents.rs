@@ -39,6 +39,7 @@ impl Documents {
                 id
             ),
         )
+        .header(reqwest::header::ACCEPT, "application/json")
         .basic_auth(&settings.couch_user, Some(&settings.couch_password))
     }
     pub async fn put(&self, id: &str, body: &Value) -> Result<()> {
