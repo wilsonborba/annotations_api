@@ -3,7 +3,7 @@
 //! delete removes the item and the blob after its last item. The fixture double
 //! behaves the same way, so tests never call the production FSM.
 use crate::core::{Error, Result, Settings};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,6 +29,14 @@ struct Memory {
     blobs: HashMap<String, (Vec<u8>, i64)>,
 }
 type FixtureFiles = Arc<Mutex<Memory>>;
+
+#[derive(Clone, Copy)]
+pub struct ReadExpectation<'a> {
+    pub size_bytes: u64,
+    pub sha256: &'a str,
+    pub content_type: &'a str,
+}
+
 #[derive(Clone)]
 pub struct Files {
     pub settings: Option<Settings>,
@@ -219,6 +227,131 @@ impl Files {
             });
         Ok(axum::body::Body::from_stream(stream))
     }
+
+    /// Read one immutable public artifact only after the authenticated FSM response
+    /// matches its pinned size, SHA-256 ETag and media type. Validation and streaming
+    /// use the same response so a later unverified fetch cannot replace the checked file.
+    pub async fn read_range_checked(
+        &self,
+        key: &str,
+        range: Option<(u64, u64)>,
+        expected: ReadExpectation<'_>,
+    ) -> Result<axum::body::Body> {
+        if range.is_some_and(|(first, last)| first > last || last >= expected.size_bytes) {
+            return Err(Error::unavailable());
+        }
+        if let Some(memory) = &self.memory {
+            let m = memory.lock().unwrap();
+            let file = m.items.get(key).ok_or_else(Error::missing)?;
+            let bytes = m
+                .blobs
+                .get(&file.checksum_sha256)
+                .map(|(bytes, _)| bytes)
+                .ok_or_else(Error::missing)?;
+            let sha256 = format!("{:x}", Sha256::digest(bytes));
+            if file.size_bytes as u64 != expected.size_bytes
+                || bytes.len() as u64 != expected.size_bytes
+                || !sha256.eq_ignore_ascii_case(expected.sha256)
+                || !same_media_type(&file.content_type, expected.content_type)
+            {
+                return Err(Error::unavailable());
+            }
+            let part = match range {
+                None => bytes.clone(),
+                Some((first, last)) => bytes
+                    .get(first as usize..=last as usize)
+                    .ok_or_else(Error::unavailable)?
+                    .to_vec(),
+            };
+            return Ok(axum::body::Body::from(part));
+        }
+
+        let s = self.settings.as_ref().ok_or_else(Error::unavailable)?;
+        let mut request = self.http.get(self.url(key)?).bearer_auth(&s.fsm_key);
+        if let Some((first, last)) = range {
+            request = request.header(reqwest::header::RANGE, format!("bytes={first}-{last}"));
+        }
+        let response = request.send().await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(Error::missing());
+        }
+        let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        if !(partial || response.status() == reqwest::StatusCode::OK)
+            || (range.is_none() && partial)
+        {
+            return Err(Error::unavailable());
+        }
+
+        let headers = response.headers();
+        let etag = headers
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(normalized_etag)
+            .filter(|value| value.eq_ignore_ascii_case(expected.sha256));
+        let content_type = headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
+        let content_length = headers
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        if etag.is_none()
+            || !content_type.is_some_and(|value| same_media_type(value, expected.content_type))
+        {
+            return Err(Error::unavailable());
+        }
+
+        if partial {
+            let Some((first, last)) = range else {
+                return Err(Error::unavailable());
+            };
+            let expected_length = last - first + 1;
+            let content_range = headers
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok());
+            let expected_range = format!("bytes {first}-{last}/{}", expected.size_bytes);
+            if content_length != Some(expected_length)
+                || content_range != Some(expected_range.as_str())
+            {
+                return Err(Error::unavailable());
+            }
+        } else if content_length != Some(expected.size_bytes) {
+            return Err(Error::unavailable());
+        }
+
+        let stream = response.bytes_stream().map_err(std::io::Error::other);
+        let Some((first, last)) = range.filter(|_| !partial) else {
+            return Ok(axum::body::Body::from_stream(stream));
+        };
+        let stream = stream.scan((first, last - first + 1), |(skip, left), chunk| {
+            let out = match chunk {
+                Ok(_) if *left == 0 => None,
+                Ok(mut bytes) => {
+                    let drop = (*skip).min(bytes.len() as u64);
+                    *skip -= drop;
+                    let mut bytes = bytes.split_off(drop as usize);
+                    let keep = (*left).min(bytes.len() as u64);
+                    *left -= keep;
+                    bytes.truncate(keep as usize);
+                    Some(Ok(bytes))
+                }
+                Err(error) => Some(Err(error)),
+            };
+            futures_util::future::ready(out)
+        });
+        Ok(axum::body::Body::from_stream(stream))
+    }
+}
+
+fn normalized_etag(raw: &str) -> String {
+    raw.trim().trim_matches('"').trim().to_ascii_lowercase()
+}
+
+fn same_media_type(actual: &str, expected: &str) -> bool {
+    actual
+        .split(';')
+        .next()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
 }
 
 impl Files {

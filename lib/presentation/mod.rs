@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod app_downloads;
 pub mod cli;
 pub mod content_jobs;
 pub mod discovery;
@@ -39,6 +40,7 @@ pub fn router(app: App) -> Router {
         .merge(models::routes())
         .merge(notes::routes())
         .merge(files::routes())
+        .merge(app_downloads::routes())
         .merge(projects::routes())
         .merge(media::routes())
         .merge(rooms::routes())

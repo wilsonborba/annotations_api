@@ -100,7 +100,7 @@ async fn content(
 
 /// One satisfiable `Range: bytes=` value as an inclusive pair. `Ok(None)` serves the
 /// whole file: no header, another unit or several ranges (allowed by RFC 9110).
-fn range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
+pub(crate) fn range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some(value) = headers.get(header::RANGE) else {
         return Ok(None);
     };
@@ -135,6 +135,89 @@ fn range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
         (first, last)
     };
     Ok(Some(pair))
+}
+
+/// Stream a public release only when the authenticated FSM response that supplies
+/// these bytes matches its pinned SHA-256, size and MIME headers.
+pub(crate) async fn stream_checked(
+    app: &App,
+    reference: &str,
+    size: u64,
+    sha256: &str,
+    content_type: HeaderValue,
+    headers: &HeaderMap,
+    head: bool,
+) -> Result<Response, NoteError> {
+    let requested_range = match range(headers, size) {
+        Ok(value) => value,
+        Err(()) => {
+            let mut response = NoteError::new(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "range_not_satisfiable",
+                "The requested range is outside the file",
+            )
+            .into_response();
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{size}")) {
+                response.headers_mut().insert(header::CONTENT_RANGE, value);
+            }
+            return Ok(response);
+        }
+    };
+    // HEAD has no upstream equivalent we can rely on. Validate a one-byte GET
+    // probe while returning the full-file headers a HEAD request requires.
+    let read_range = if head && requested_range.is_none() {
+        Some((0, 0))
+    } else {
+        requested_range
+    };
+    let body = app
+        .store
+        .files
+        .read_range_checked(
+            reference,
+            read_range,
+            crate::dal::files::ReadExpectation {
+                size_bytes: size,
+                sha256,
+                content_type: content_type.to_str().unwrap_or_default(),
+            },
+        )
+        .await?;
+    let mut response = Response::new(body);
+    let response_headers = response.headers_mut();
+    response_headers.insert(header::CONTENT_TYPE, content_type);
+    response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    response_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response_headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&format!("\"{sha256}\"")) {
+        response_headers.insert(header::ETAG, value);
+    }
+    let response_size = if let Some((first, last)) = requested_range {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+        if let Ok(value) = HeaderValue::from_str(&format!("bytes {first}-{last}/{size}")) {
+            response.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
+        last - first + 1
+    } else {
+        size
+    };
+    response
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(response_size));
+    if head {
+        *response.body_mut() = Body::empty();
+    }
+    Ok(response)
 }
 
 /// Stream `size` bytes of one FSM item through the backend with HTTP Range support:
