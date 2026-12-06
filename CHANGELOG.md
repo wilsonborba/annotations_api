@@ -1,3 +1,9 @@
+## [2.1.1] - 2026-12-07
+
+### 🐛 Bug Fixes
+
+- *(transcriptions)* Allow `preparing`, `recognizing` and `failed` stages in `transcription_run_events` (`027_v2_transcription_run_stages.sql`) (#42)
+
 ## [2.1.0] - 2026-12-07
 
 ### 🚀 Features

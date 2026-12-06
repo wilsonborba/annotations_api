@@ -928,6 +928,38 @@ async fn paddle_cloud_runtime_rejects_missing_or_corrupt_fsm_archive_without_com
         if cur.body["status"] != "registered" {
             assert_eq!(cur.body["status"], "cancelled");
             assert!(cur.body["result"].is_null());
+            let events = call(
+                &router,
+                "GET",
+                &format!("/me/transcriptions/{run_id}/events"),
+                Some(A),
+                None,
+                None,
+            )
+            .await;
+            let body = events.body.as_str().unwrap();
+            assert!(body.contains("event: registered"), "{body}");
+            assert!(body.contains("event: preparing"), "{body}");
+            assert!(body.contains("event: failed"), "{body}");
+            assert!(body.contains("event: cancelled"), "{body}");
+            let rows: Vec<String> = sqlx::query_scalar(
+                "SELECT stage FROM transcription_run_events WHERE run_id=$1 ORDER BY seq",
+            )
+            .bind(&run_id)
+            .fetch_all(&store.db)
+            .await
+            .unwrap();
+            assert_eq!(rows, ["registered", "preparing", "failed", "cancelled"]);
+            assert!(
+                annotations_api::dal::transcriptions::append_stage(
+                    &store.db,
+                    &run_id,
+                    "recognizing",
+                    999
+                )
+                .await
+                .is_ok()
+            );
             return;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
