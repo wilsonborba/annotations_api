@@ -1,3 +1,9 @@
+## [2.1.2] - 2026-12-07
+
+### 🐛 Bug Fixes
+
+- *(documents)* Send `Accept: application/json` on CouchDB requests so documents with `body.json.gz` attachments decode as JSON instead of `multipart/related` (#42)
+
 ## [2.1.1] - 2026-12-07
 
 ### 🐛 Bug Fixes
