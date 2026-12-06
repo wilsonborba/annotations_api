@@ -1,4 +1,4 @@
-## [unreleased]
+## [2.0.0] - 2026-12-06
 
 ### 🚀 Features
 
@@ -36,6 +36,7 @@
 - *(notes)* Verify mixed original text subset extraction and non-default config handoff
 - *(notes)* Attach canonical external_ref origin to prepared study sources
 - *(notes)* Integrate backend validation and cleanup ownership
+- *(downloads)* Add schema-validated dynamic release CRUD and FSM storage
 
 ### 🐛 Bug Fixes
 
@@ -125,6 +126,7 @@
 - *(changelog)* Record Reports card identity fix (#43)
 - *(changelog)* Record reviewed Reports cleanup integration (#37)
 - *(changelog)* Record reviewed synchronous jobs and prepared note handoff
+- *(changelog)* Record backend validation and cleanup ownership
 
 ### 🧪 Testing
 
@@ -132,8 +134,7 @@
 - *(reports)* Cover lost create response, digest 409, and concurrent duplicates (#37)
 - *(#39)* Add v2 backend end-to-end system flow integration test
 - Complete V2 integration and ownership coverage
-
-## [1.1.0] - 2026-10-27
+## [1.1.0] - 2026-10-26
 
 ### 🚀 Features
 
@@ -148,7 +149,11 @@
 
 - Promote release/v1.0.0 to development
 - Promote feature/main to development for v1.1.0
+- Promote v1.1.0
 
+### ⚙️ Miscellaneous Tasks
+
+- *(release)* V1.1.0
 ## [1.0.0] - 2026-10-26
 
 ### 🚀 Features
@@ -186,3 +191,4 @@
 - Merge repository bootstrap (#1)
 - Separate explicit schema migrations from service installation (#12)
 - Merge explicit operations scripts (#12)
+- *(release)* Document Annotations API v1.0.0
