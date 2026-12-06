@@ -1,11 +1,51 @@
+pub mod app_releases;
 pub mod cache;
+pub mod certifications;
+pub mod cortex;
 pub mod documents;
+pub mod execution;
 pub mod files;
+pub mod links;
+pub mod models;
+pub mod plane;
+pub mod reports;
 pub mod rooms;
+pub mod training;
+pub mod transcriptions;
 pub mod transfers;
+pub mod waitlist;
 use crate::core::{Error, Result, Settings};
 use sqlx::{AnyPool, any::AnyPoolOptions};
 use std::sync::Arc;
+/// Migrations in apply order for SQLite fixtures. 005, 008, 012, 013, 018, 019 and 026 use their tested SQLite equivalents.
+pub const SQLITE_MIGRATIONS: [&str; 26] = [
+    include_str!("../../migrations/001_schema.sql"),
+    include_str!("../../migrations/002_media.sql"),
+    include_str!("../../migrations/003_owner_links.sql"),
+    include_str!("../../migrations/004_v2_notes.sql"),
+    include_str!("../../tests/sqlite/005_v2_note_changes.sql"),
+    include_str!("../../migrations/006_v2_projects_tags.sql"),
+    include_str!("../../migrations/007_v2_files_operations.sql"),
+    include_str!("../../tests/sqlite/008_v2_save_operations.sql"),
+    include_str!("../../migrations/009_v2_note_titles.sql"),
+    include_str!("../../migrations/010_v2_publication_titles.sql"),
+    include_str!("../../migrations/011_v2_project_listing.sql"),
+    include_str!("../../tests/sqlite/012_v2_public_discovery.sql"),
+    include_str!("../../tests/sqlite/013_v2_managed_files.sql"),
+    include_str!("../../migrations/014_v2_model_registry.sql"),
+    include_str!("../../migrations/015_v2_model_downloads.sql"),
+    include_str!("../../migrations/016_v2_transcription_runs.sql"),
+    include_str!("../../migrations/017_v2_training_feedback.sql"),
+    include_str!("../../tests/sqlite/018_v2_file_previews.sql"),
+    include_str!("../../tests/sqlite/019_v2_model_withdrawn.sql"),
+    include_str!("../../migrations/020_v2_study_links.sql"),
+    include_str!("../../migrations/021_v2_content_jobs.sql"),
+    include_str!("../../migrations/022_v2_task_containers.sql"),
+    include_str!("../../tests/sqlite/023_v2_task_container_identifier.sql"),
+    include_str!("../../migrations/024_drop_local_waitlist.sql"),
+    include_str!("../../tests/sqlite/025_v2_note_report_references.sql"),
+    include_str!("../../tests/sqlite/026_v2_app_releases.sql"),
+];
 #[derive(Clone)]
 pub struct Store {
     pub db: AnyPool,
@@ -14,6 +54,19 @@ pub struct Store {
     pub rooms: rooms::Rooms,
     pub transfers: transfers::Transfers,
     pub files: files::Files,
+    pub training_limits: training::FeedbackLimiter,
+    /// Optional Cortex API client. Disabled by default when CORTEX_URL is empty.
+    pub cortex: Arc<dyn cortex::CortexClient>,
+    /// Optional Plane Slim client for task cards. Disabled when PLANE_URL is empty.
+    pub plane: Arc<dyn plane::PlaneClient>,
+    /// Central gateway waitlist client. Disabled when GATEWAY_URL is empty.
+    pub waitlist: Arc<dyn waitlist::WaitlistClient>,
+    /// Optional Certifications client for prepared study handoff.
+    pub certifications: Arc<dyn certifications::CertificationsClient>,
+    /// Optional Reports client for verifying ownership and cascading created-for-note deletes.
+    pub reports: Arc<dyn reports::ReportsClient>,
+    /// Cloud transcription execution. No server runtime exists yet.
+    pub execution: Arc<dyn execution::CloudExecution>,
     pub http: reqwest::Client,
 }
 impl Store {
@@ -24,7 +77,7 @@ impl Store {
             .connect(&settings.database_url)
             .await?;
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
+            .timeout(crate::core::STORAGE_REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| Error::unavailable())?;
@@ -41,8 +94,24 @@ impl Store {
             docs: documents::Documents::remote(settings.clone(), http.clone()),
             cache: cache::Cache::new(redis.clone()),
             rooms: rooms::Rooms::new(redis.clone()),
-            transfers: transfers::Transfers::new(redis),
-            files: files::Files::new(settings, http.clone()),
+            transfers: transfers::Transfers::new(redis.clone()),
+            files: files::Files::new(settings.clone(), http.clone()),
+            training_limits: training::FeedbackLimiter::new(redis),
+            cortex: cortex::HttpCortex::client(settings.cortex_url, http.clone()),
+            plane: plane::HttpPlane::client(
+                settings.plane_url,
+                settings.plane_api_key,
+                settings.plane_workspace,
+                http.clone(),
+            ),
+            waitlist: waitlist::HttpWaitlist::from_settings(&settings.gateway_url),
+            certifications: certifications::HttpCertifications::client(
+                settings.certifications_url,
+                settings.certifications_service_key,
+                http.clone(),
+            ),
+            reports: reports::HttpReports::client(settings.reports_url, http.clone()),
+            execution: execution::none(),
             http,
         })
     }
@@ -57,18 +126,9 @@ impl Store {
             .execute(&db)
             .await
             .unwrap();
-        sqlx::raw_sql(include_str!("../../migrations/001_schema.sql"))
-            .execute(&db)
-            .await
-            .unwrap();
-        sqlx::raw_sql(include_str!("../../migrations/002_media.sql"))
-            .execute(&db)
-            .await
-            .unwrap();
-        sqlx::raw_sql(include_str!("../../migrations/003_owner_links.sql"))
-            .execute(&db)
-            .await
-            .unwrap();
+        for migration in SQLITE_MIGRATIONS {
+            sqlx::raw_sql(migration).execute(&db).await.unwrap();
+        }
         Self {
             db,
             docs: documents::Documents::Memory(Arc::default()),
@@ -76,8 +136,24 @@ impl Store {
             rooms: rooms::Rooms::fixture(),
             transfers: transfers::Transfers::fixture(),
             files: files::Files::fixture(),
+            training_limits: training::FeedbackLimiter::fixture(),
+            cortex: Arc::new(cortex::DisabledCortex),
+            plane: Arc::new(plane::DisabledPlane),
+            waitlist: Arc::new(waitlist::DisabledWaitlist),
+            certifications: Arc::new(certifications::DisabledCertifications),
+            reports: Arc::new(reports::DisabledReports),
+            execution: execution::none(),
             http: reqwest::Client::new(),
         }
+    }
+    /// True when the relational store is PostgreSQL. SQLite stands in for it in tests;
+    /// the few statements that need a PostgreSQL type (the search index) branch on this.
+    pub fn postgres(&self) -> bool {
+        self.db
+            .connect_options()
+            .database_url
+            .scheme()
+            .starts_with("postgres")
     }
     pub async fn ready(&self) -> Result<()> {
         sqlx::query("SELECT id FROM posts LIMIT 1")

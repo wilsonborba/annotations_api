@@ -1,0 +1,81 @@
+{
+  "description": "Ink inside a group may cross a structured member of that group",
+  "rule_id": "free_ink_overlap",
+  "family": "note-original",
+  "schema_version": 1,
+  "document": {
+    "page": {
+      "width": 800,
+      "background": {
+        "kind": "blank"
+      }
+    },
+    "items": [
+      {
+        "id": "t1",
+        "kind": "text",
+        "x": 0,
+        "y": 0,
+        "width": 160,
+        "height": 80,
+        "spans": [
+          {
+            "text": "Block t1"
+          }
+        ]
+      },
+      {
+        "id": "t2",
+        "kind": "text",
+        "x": 160,
+        "y": 0,
+        "width": 160,
+        "height": 80,
+        "spans": [
+          {
+            "text": "Block t2"
+          }
+        ]
+      },
+      {
+        "id": "s1",
+        "kind": "stroke",
+        "tool": "round",
+        "brush_version": 1,
+        "width": 2.5,
+        "color": "#000000FF",
+        "opacity": 1,
+        "samples": {
+          "count": 2,
+          "data": "AQCAfYD6AcA-AAAQ"
+        },
+        "nodes": [
+          {
+            "x": 8000,
+            "y": 4000,
+            "mode": "smooth",
+            "corner": false,
+            "sample": 0
+          },
+          {
+            "x": 24000,
+            "y": 4000,
+            "mode": "smooth",
+            "corner": false,
+            "sample": 1
+          }
+        ]
+      },
+      {
+        "id": "g1",
+        "kind": "group",
+        "members": [
+          "t1",
+          "t2",
+          "s1"
+        ]
+      }
+    ]
+  },
+  "expected": "valid"
+}

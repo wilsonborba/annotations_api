@@ -1,0 +1,39 @@
+{
+  "description": "Widening a block past the page width is rejected",
+  "rule_id": "page_bounds",
+  "family": "note-original",
+  "schema_version": 1,
+  "document": {
+    "page": {
+      "width": 800,
+      "background": {
+        "kind": "blank"
+      }
+    },
+    "items": [
+      {
+        "id": "c1",
+        "kind": "csv_table",
+        "x": 480,
+        "y": 0,
+        "width": 240,
+        "height": 80,
+        "file_id": "file-csv-1"
+      }
+    ]
+  },
+  "operation": {
+    "op": "update",
+    "id": "c1",
+    "changes": {
+      "width": 328
+    }
+  },
+  "expected": "invalid",
+  "error": {
+    "code": "out_of_bounds",
+    "items": [
+      "c1"
+    ]
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "description": "Sample time goes back",
+  "family": "note-original",
+  "schema_version": 1,
+  "files": [
+    "file-image-1",
+    "file-doc-1",
+    "file-csv-1",
+    "file-pdf-1",
+    "file-preview-1",
+    "file-preview-2"
+  ],
+  "document": {
+    "page": {
+      "width": 1000,
+      "background": {
+        "kind": "ruled",
+        "spacing": 32,
+        "visibility": 0.4
+      }
+    },
+    "items": [
+      {
+        "id": "s1",
+        "kind": "stroke",
+        "tool": "round",
+        "brush_version": 1,
+        "width": 2.5,
+        "color": "#000000FF",
+        "opacity": 1,
+        "samples": {
+          "count": 3,
+          "data": "AQDQD8gByAHQDwAAACAP"
+        },
+        "nodes": [
+          {
+            "x": 10000,
+            "y": 30000,
+            "out": {
+              "x": 10600,
+              "y": 29800
+            },
+            "mode": "smooth",
+            "corner": false,
+            "sample": 0
+          },
+          {
+            "x": 11600,
+            "y": 30000,
+            "in": {
+              "x": 11000,
+              "y": 30000
+            },
+            "mode": "independent",
+            "corner": true,
+            "sample": 4
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "valid": false,
+    "code": "invalid_sample_order",
+    "path": "items[0].samples.data"
+  }
+}

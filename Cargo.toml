@@ -1,6 +1,6 @@
 [package]
 name = "annotations-api"
-version = "1.1.0"
+version = "2.0.0"
 edition = "2024"
 
 [lib]
@@ -12,15 +12,18 @@ path = "lib/main.rs"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 axum = { version = "0.8", features = ["multipart"] }
 chrono = "0.4"
 dotenvy = "0.15"
+flate2 = "1"
 futures-util = "0.3"
 regex = "1"
 redis = { version = "0.32", features = ["tokio-comp", "connection-manager"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "any", "postgres", "sqlite"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }

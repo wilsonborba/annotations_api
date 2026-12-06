@@ -1,0 +1,124 @@
+{
+  "description": "A batch moves every member of a group into free space",
+  "rule_id": "group_overlap",
+  "family": "note-original",
+  "schema_version": 1,
+  "document": {
+    "page": {
+      "width": 800,
+      "background": {
+        "kind": "blank"
+      }
+    },
+    "items": [
+      {
+        "id": "t1",
+        "kind": "text",
+        "x": 0,
+        "y": 0,
+        "width": 160,
+        "height": 80,
+        "spans": [
+          {
+            "text": "Block t1"
+          }
+        ]
+      },
+      {
+        "id": "s1",
+        "kind": "stroke",
+        "tool": "round",
+        "brush_version": 1,
+        "width": 2.5,
+        "color": "#000000FF",
+        "opacity": 1,
+        "samples": {
+          "count": 2,
+          "data": "AQCAGYDIAYCWAcAlABA"
+        },
+        "nodes": [
+          {
+            "x": 1600,
+            "y": 9600,
+            "mode": "smooth",
+            "corner": false,
+            "sample": 0
+          },
+          {
+            "x": 14400,
+            "y": 12000,
+            "mode": "smooth",
+            "corner": false,
+            "sample": 1
+          }
+        ]
+      },
+      {
+        "id": "g1",
+        "kind": "group",
+        "members": [
+          "t1",
+          "s1"
+        ]
+      },
+      {
+        "id": "t2",
+        "kind": "text",
+        "x": 400,
+        "y": 0,
+        "width": 160,
+        "height": 80,
+        "spans": [
+          {
+            "text": "Block t2"
+          }
+        ]
+      }
+    ]
+  },
+  "operation": {
+    "op": "batch",
+    "steps": [
+      {
+        "op": "update",
+        "id": "t1",
+        "changes": {
+          "x": 200
+        }
+      },
+      {
+        "op": "replace",
+        "item": {
+          "id": "s1",
+          "kind": "stroke",
+          "tool": "round",
+          "brush_version": 1,
+          "width": 2.5,
+          "color": "#000000FF",
+          "opacity": 1,
+          "samples": {
+            "count": 2,
+            "data": "AQDA0QKAyAGAlgHAJQAQ"
+          },
+          "nodes": [
+            {
+              "x": 21600,
+              "y": 9600,
+              "mode": "smooth",
+              "corner": false,
+              "sample": 0
+            },
+            {
+              "x": 34400,
+              "y": 12000,
+              "mode": "smooth",
+              "corner": false,
+              "sample": 1
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "expected": "valid"
+}

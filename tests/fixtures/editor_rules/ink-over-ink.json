@@ -1,0 +1,100 @@
+{
+  "description": "Strokes and shapes overlap each other",
+  "rule_id": "free_ink_overlap",
+  "family": "note-original",
+  "schema_version": 1,
+  "document": {
+    "page": {
+      "width": 800,
+      "background": {
+        "kind": "blank"
+      }
+    },
+    "items": [
+      {
+        "id": "s1",
+        "kind": "stroke",
+        "tool": "round",
+        "brush_version": 1,
+        "width": 2.5,
+        "color": "#000000FF",
+        "opacity": 1,
+        "samples": {
+          "count": 2,
+          "data": "AQDADMBwwAzAcAAQ"
+        },
+        "nodes": [
+          {
+            "x": 800,
+            "y": 800,
+            "mode": "smooth",
+            "corner": false,
+            "sample": 0
+          },
+          {
+            "x": 8000,
+            "y": 8000,
+            "mode": "smooth",
+            "corner": false,
+            "sample": 1
+          }
+        ]
+      },
+      {
+        "id": "s2",
+        "kind": "stroke",
+        "tool": "brush",
+        "brush_version": 1,
+        "width": 2.5,
+        "color": "#000000FF",
+        "opacity": 1,
+        "samples": {
+          "count": 2,
+          "data": "AQCAfb9wwAzAcAAQ"
+        },
+        "nodes": [
+          {
+            "x": 8000,
+            "y": 800,
+            "mode": "smooth",
+            "corner": false,
+            "sample": 0
+          },
+          {
+            "x": 800,
+            "y": 8000,
+            "mode": "smooth",
+            "corner": false,
+            "sample": 1
+          }
+        ]
+      },
+      {
+        "id": "h1",
+        "kind": "shape",
+        "shape": "circle",
+        "color": "#1E40AFFF",
+        "line_width": 2,
+        "opacity": 1,
+        "center": {
+          "x": 44,
+          "y": 44
+        },
+        "radius": 32
+      },
+      {
+        "id": "h2",
+        "kind": "shape",
+        "shape": "rectangle",
+        "color": "#1E40AFFF",
+        "line_width": 2,
+        "opacity": 1,
+        "x": 16,
+        "y": 16,
+        "width": 48,
+        "height": 48
+      }
+    ]
+  },
+  "expected": "valid"
+}

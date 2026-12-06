@@ -1,0 +1,121 @@
+{
+  "description": "Every shape type lies over structured blocks",
+  "rule_id": "free_ink_overlap",
+  "family": "note-original",
+  "schema_version": 1,
+  "document": {
+    "page": {
+      "width": 800,
+      "background": {
+        "kind": "blank"
+      }
+    },
+    "items": [
+      {
+        "id": "t1",
+        "kind": "text",
+        "x": 0,
+        "y": 0,
+        "width": 320,
+        "height": 240,
+        "spans": [
+          {
+            "text": "Block t1"
+          }
+        ]
+      },
+      {
+        "id": "p1",
+        "kind": "pdf_preview",
+        "x": 320,
+        "y": 0,
+        "width": 320,
+        "height": 240,
+        "file_id": "file-pdf-1"
+      },
+      {
+        "id": "h1",
+        "kind": "shape",
+        "shape": "circle",
+        "color": "#1E40AFFF",
+        "line_width": 2,
+        "opacity": 1,
+        "center": {
+          "x": 160,
+          "y": 120
+        },
+        "radius": 80
+      },
+      {
+        "id": "h2",
+        "kind": "shape",
+        "shape": "rectangle",
+        "color": "#1E40AFFF",
+        "line_width": 2,
+        "opacity": 1,
+        "x": 280,
+        "y": 80,
+        "width": 80,
+        "height": 80
+      },
+      {
+        "id": "h3",
+        "kind": "shape",
+        "shape": "triangle",
+        "color": "#1E40AFFF",
+        "line_width": 2,
+        "opacity": 1,
+        "points": [
+          {
+            "x": 400,
+            "y": 40
+          },
+          {
+            "x": 560,
+            "y": 40
+          },
+          {
+            "x": 480,
+            "y": 200
+          }
+        ]
+      },
+      {
+        "id": "h4",
+        "kind": "shape",
+        "shape": "path",
+        "color": "#1E40AFFF",
+        "line_width": 2,
+        "opacity": 1,
+        "closed": true,
+        "nodes": [
+          {
+            "x": 8000,
+            "y": 1600,
+            "mode": "independent",
+            "corner": true
+          },
+          {
+            "x": 48000,
+            "y": 1600,
+            "mode": "independent",
+            "corner": true
+          },
+          {
+            "x": 48000,
+            "y": 22400,
+            "mode": "independent",
+            "corner": true
+          },
+          {
+            "x": 8000,
+            "y": 22400,
+            "mode": "independent",
+            "corner": true
+          }
+        ]
+      }
+    ]
+  },
+  "expected": "valid"
+}

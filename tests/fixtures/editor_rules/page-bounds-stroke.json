@@ -1,0 +1,54 @@
+{
+  "description": "Adding a stroke past the page width is rejected",
+  "rule_id": "page_bounds",
+  "family": "note-original",
+  "schema_version": 1,
+  "document": {
+    "page": {
+      "width": 800,
+      "background": {
+        "kind": "blank"
+      }
+    },
+    "items": []
+  },
+  "operation": {
+    "op": "add",
+    "item": {
+      "id": "s1",
+      "kind": "stroke",
+      "tool": "round",
+      "brush_version": 1,
+      "width": 2.5,
+      "color": "#000000FF",
+      "opacity": 1,
+      "samples": {
+        "count": 2,
+        "data": "AQCA5QiCfcAMAAAQ"
+      },
+      "nodes": [
+        {
+          "x": 72000,
+          "y": 800,
+          "mode": "smooth",
+          "corner": false,
+          "sample": 0
+        },
+        {
+          "x": 80001,
+          "y": 800,
+          "mode": "smooth",
+          "corner": false,
+          "sample": 1
+        }
+      ]
+    }
+  },
+  "expected": "invalid",
+  "error": {
+    "code": "out_of_bounds",
+    "items": [
+      "s1"
+    ]
+  }
+}

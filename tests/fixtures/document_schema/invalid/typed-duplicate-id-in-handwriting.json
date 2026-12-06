@@ -1,0 +1,72 @@
+{
+  "description": "Ink id repeats a block id",
+  "family": "note-typed",
+  "schema_version": 1,
+  "files": [
+    "file-image-1",
+    "file-doc-1",
+    "file-csv-1",
+    "file-pdf-1",
+    "file-preview-1",
+    "file-preview-2"
+  ],
+  "document": {
+    "blocks": [
+      {
+        "id": "k1",
+        "kind": "paragraph",
+        "spans": []
+      },
+      {
+        "id": "k2",
+        "kind": "handwriting",
+        "width": 100,
+        "height": 100,
+        "ink": [
+          {
+            "id": "k1",
+            "kind": "stroke",
+            "tool": "round",
+            "brush_version": 1,
+            "width": 2.5,
+            "color": "#000000FF",
+            "opacity": 1,
+            "samples": {
+              "count": 3,
+              "data": "AQPQD6AGoAbQD9gE1wQAEBDoBwAAsAkAAA"
+            },
+            "nodes": [
+              {
+                "x": 1000,
+                "y": 1000,
+                "out": {
+                  "x": 1600,
+                  "y": 800
+                },
+                "mode": "smooth",
+                "corner": false,
+                "sample": 0
+              },
+              {
+                "x": 1800,
+                "y": 1000,
+                "in": {
+                  "x": 1200,
+                  "y": 1000
+                },
+                "mode": "independent",
+                "corner": true,
+                "sample": 2
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "valid": false,
+    "code": "duplicate_id",
+    "path": "blocks[1].ink[0].id"
+  }
+}
