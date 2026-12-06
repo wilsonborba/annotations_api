@@ -1,0 +1,500 @@
+use annotations_api::{
+    core::Settings,
+    dal::{Store, files::Files},
+    domain::App,
+    presentation,
+};
+use axum::{
+    Router,
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header},
+    response::IntoResponse,
+    routing::get,
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{net::TcpListener, sync::RwLock, task::JoinHandle};
+use tower::ServiceExt;
+
+const FSM_TOKEN: &str = "fixture-fsm-token";
+const RELEASE_KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ADMIN: (&str, &str) = ("x-access-level", "1");
+
+#[derive(Clone)]
+struct FakeArtifact {
+    status: StatusCode,
+    bytes: Vec<u8>,
+    etag: String,
+    content_type: String,
+    reported_size: u64,
+}
+
+#[derive(Clone)]
+struct FakeFsm {
+    artifact: Arc<RwLock<FakeArtifact>>,
+    auth_headers: Arc<Mutex<Vec<String>>>,
+}
+
+struct FakeServer {
+    base_url: String,
+    state: FakeFsm,
+    task: JoinHandle<()>,
+}
+
+async fn fake_media(
+    State(state): State<FakeFsm>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    state.auth_headers.lock().unwrap().push(
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned(),
+    );
+    if key != RELEASE_KEY
+        || headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            != Some("Bearer fixture-fsm-token")
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let artifact = state.artifact.read().await.clone();
+    if artifact.status != StatusCode::OK {
+        return artifact.status.into_response();
+    }
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("bytes="))
+        .and_then(|value| value.split_once('-'))
+        .and_then(|(first, last)| {
+            Some((first.parse::<usize>().ok()?, last.parse::<usize>().ok()?))
+        });
+    let (status, body, content_range) = match range {
+        Some((first, last)) if first <= last && last < artifact.bytes.len() => (
+            StatusCode::PARTIAL_CONTENT,
+            artifact.bytes[first..=last].to_vec(),
+            Some(format!("bytes {first}-{last}/{}", artifact.reported_size)),
+        ),
+        Some(_) => return StatusCode::RANGE_NOT_SATISFIABLE.into_response(),
+        None => (StatusCode::OK, artifact.bytes.clone(), None),
+    };
+    let mut response = Response::new(Body::from(body.clone()));
+    *response.status_mut() = status;
+    let h = response.headers_mut();
+    h.insert(header::ETAG, HeaderValue::from_str(&artifact.etag).unwrap());
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&artifact.content_type).unwrap(),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len() as u64));
+    if let Some(content_range) = content_range {
+        h.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&content_range).unwrap(),
+        );
+    }
+    response
+}
+
+async fn fake_upload(State(state): State<FakeFsm>, _body: axum::body::Bytes) -> Response<Body> {
+    let artifact = state.artifact.read().await.clone();
+    axum::Json(serde_json::json!({
+        "item": {
+            "key": RELEASE_KEY,
+            "filename": "annotations-android.apk",
+            "content_type": artifact.content_type,
+            "size_bytes": artifact.bytes.len() as i64,
+            "album": "app-releases",
+            "checksum_sha256": format!("{:x}", Sha256::digest(&artifact.bytes)),
+        }
+    }))
+    .into_response()
+}
+
+async fn start_fake_fsm(bytes: &[u8]) -> FakeServer {
+    let state = FakeFsm {
+        artifact: Arc::new(RwLock::new(FakeArtifact {
+            status: StatusCode::OK,
+            bytes: bytes.to_vec(),
+            etag: format!("\"{:x}\"", Sha256::digest(bytes)),
+            content_type: "application/vnd.android.package-archive".into(),
+            reported_size: bytes.len() as u64,
+        })),
+        auth_headers: Arc::new(Mutex::new(Vec::new())),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/annotations/media", axum::routing::post(fake_upload))
+        .route(
+            "/annotations/media/{key}",
+            get(fake_media).delete(|| async { StatusCode::NO_CONTENT }),
+        )
+        .with_state(state.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    FakeServer {
+        base_url: format!("http://{addr}"),
+        state,
+        task,
+    }
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+async fn call(
+    router: &Router,
+    method: &str,
+    path: &str,
+    extra: &[(&str, &str)],
+    body: Body,
+) -> Reply {
+    let mut builder = Request::builder().method(method).uri(path);
+    for &(k, v) in extra {
+        builder = builder.header(k, v);
+    }
+    let response = router
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
+    Reply {
+        status,
+        headers,
+        body: bytes,
+    }
+}
+
+fn multipart_body(
+    boundary: &str,
+    version: &str,
+    filename: &str,
+    file_bytes: &[u8],
+    extra_fields: &[(&str, &str)],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (k, v) in std::iter::once(&("version", version)).chain(extra_fields.iter()) {
+        out.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                .as_bytes(),
+        );
+    }
+    out.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+            .as_bytes(),
+    );
+    out.extend_from_slice(file_bytes);
+    out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    out
+}
+
+#[tokio::test]
+async fn empty_db_releases_are_unavailable() {
+    let store = Store::fixture().await;
+    let router = presentation::router(App { store });
+    for (meta, bin) in [
+        ("/downloads/android", "/downloads/android/apk"),
+        ("/downloads/linux-x64", "/downloads/linux-x64/tar.gz"),
+    ] {
+        let r = call(&router, "GET", meta, &[], Body::empty()).await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(r.json()["available"], false);
+        assert_eq!(r.json()["download_path"], bin);
+        let dl = call(&router, "GET", bin, &[], Body::empty()).await;
+        assert_eq!(dl.status, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn admin_download_crud_requires_admin_and_serves_verified_releases() {
+    let store = Store::fixture().await;
+    let router = presentation::router(App {
+        store: store.clone(),
+    });
+    let apk_v1 = b"PK\x03\x04annotations-apk-v1-payload".to_vec();
+    let apk_v2 = b"PK\x03\x04annotations-apk-v2-payload".to_vec();
+    let tgz_v1 = [0x1f, 0x8b, 0x08, 0x00, b'l', b'i', b'n', b'u', b'x'].to_vec();
+
+    // Non-admin rejected across all admin download endpoints.
+    assert_eq!(
+        call(
+            &router,
+            "GET",
+            "/admin/downloads/android",
+            &[],
+            Body::empty()
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            "/admin/downloads/android",
+            &[("x-access-level", "0")],
+            Body::empty(),
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+
+    // Invalid magic bytes rejected.
+    let bad_body = multipart_body("B0", "2.0.0", "bad.apk", b"not-a-zip", &[]);
+    let bad = call(
+        &router,
+        "POST",
+        "/admin/downloads/android",
+        &[ADMIN, ("content-type", "multipart/form-data; boundary=B0")],
+        Body::from(bad_body),
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Upload Android v1 (activated by default).
+    let up1_body = multipart_body(
+        "B1",
+        "2.0.0+1",
+        "annotations-android.apk",
+        &apk_v1,
+        &[("version_code", "1"), ("channel", "stable")],
+    );
+    let up1 = call(
+        &router,
+        "POST",
+        "/admin/downloads/android",
+        &[
+            ADMIN,
+            ("content-type", "multipart/form-data; boundary=B1"),
+            ("x-uuid", "admin-user"),
+        ],
+        Body::from(up1_body),
+    )
+    .await;
+    assert_eq!(up1.status, StatusCode::CREATED);
+    let rel1 = up1.json()["release"].clone();
+    let rel1_id = rel1["release_id"].as_str().unwrap().to_owned();
+    assert_eq!(rel1["is_active"], true);
+    assert_eq!(rel1["sha256"], format!("{:x}", Sha256::digest(&apk_v1)));
+
+    // Duplicate version rejected with 409.
+    let dup_body = multipart_body("B1D", "2.0.0+1", "annotations-android.apk", &apk_v1, &[]);
+    let dup = call(
+        &router,
+        "POST",
+        "/admin/downloads/android",
+        &[ADMIN, ("content-type", "multipart/form-data; boundary=B1D")],
+        Body::from(dup_body),
+    )
+    .await;
+    assert_eq!(dup.status, StatusCode::CONFLICT);
+
+    // Upload Linux x64 archive independently.
+    let up_linux_body = multipart_body("B2", "2.0.0", "annotations-linux-x64.tar.gz", &tgz_v1, &[]);
+    let up_linux = call(
+        &router,
+        "POST",
+        "/admin/downloads/linux-x64",
+        &[ADMIN, ("content-type", "multipart/form-data; boundary=B2")],
+        Body::from(up_linux_body),
+    )
+    .await;
+    assert_eq!(up_linux.status, StatusCode::CREATED);
+
+    // Public metadata never leaks fsm_key.
+    let meta = call(&router, "GET", "/downloads/android", &[], Body::empty()).await;
+    assert_eq!(meta.status, StatusCode::OK);
+    let mj = meta.json();
+    assert_eq!(mj["available"], true);
+    assert_eq!(mj["version"], "2.0.0+1");
+    assert!(mj.get("fsm_key").is_none());
+
+    // Public binary download + Range + HEAD.
+    let dl = call(&router, "GET", "/downloads/android/apk", &[], Body::empty()).await;
+    assert_eq!(dl.status, StatusCode::OK);
+    assert_eq!(dl.body, apk_v1);
+    assert_eq!(
+        dl.headers[header::CONTENT_TYPE],
+        "application/vnd.android.package-archive"
+    );
+    let head = call(
+        &router,
+        "HEAD",
+        "/downloads/android/apk",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert!(head.body.is_empty());
+    assert_eq!(
+        head.headers[header::CONTENT_LENGTH],
+        apk_v1.len().to_string()
+    );
+
+    let linux_dl = call(
+        &router,
+        "GET",
+        "/downloads/linux-x64/tar.gz",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(linux_dl.status, StatusCode::OK);
+    assert_eq!(linux_dl.body, tgz_v1);
+
+    // Upload Android v2 unactivated, then activate it and delete v1.
+    let up2_body = multipart_body(
+        "B3",
+        "2.0.1+2",
+        "annotations-android-2.0.1.apk",
+        &apk_v2,
+        &[("activate", "false")],
+    );
+    let up2 = call(
+        &router,
+        "POST",
+        "/admin/downloads/android",
+        &[ADMIN, ("content-type", "multipart/form-data; boundary=B3")],
+        Body::from(up2_body),
+    )
+    .await;
+    assert_eq!(up2.status, StatusCode::CREATED);
+    let rel2_id = up2.json()["release"]["release_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(up2.json()["release"]["is_active"], false);
+
+    let act = call(
+        &router,
+        "POST",
+        &format!("/admin/downloads/android/{rel2_id}/activate"),
+        &[ADMIN],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(act.status, StatusCode::OK);
+    assert_eq!(act.json()["release"]["is_active"], true);
+
+    let active_dl = call(&router, "GET", "/downloads/android/apk", &[], Body::empty()).await;
+    assert_eq!(active_dl.body, apk_v2);
+
+    // Delete rel1 cleans Postgres, CouchDB doc and FSM entry.
+    let del = call(
+        &router,
+        "DELETE",
+        &format!("/admin/downloads/android/{rel1_id}"),
+        &[ADMIN],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(del.status, StatusCode::NO_CONTENT);
+    let list = call(
+        &router,
+        "GET",
+        "/admin/downloads/android",
+        &[ADMIN],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(list.json()["releases"].as_array().unwrap().len(), 1);
+    assert!(
+        store
+            .docs
+            .get(rel1["fsm_key"].as_str().unwrap())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn upstream_fsm_header_mismatch_fails_closed_with_503() {
+    let bytes = b"PK\x03\x04verified-release-bytes";
+    let fsm = start_fake_fsm(bytes).await;
+    let mut store = Store::fixture().await;
+    let mut settings = Settings::load();
+    settings.fsm_url = fsm.base_url.clone();
+    settings.fsm_key = FSM_TOKEN.to_owned();
+    store.files = Files::new(
+        settings,
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap(),
+    );
+    let router = presentation::router(App { store });
+
+    let up_body = multipart_body("BF", "2.0.0", "annotations-android.apk", bytes, &[]);
+    let up = call(
+        &router,
+        "POST",
+        "/admin/downloads/android",
+        &[ADMIN, ("content-type", "multipart/form-data; boundary=BF")],
+        Body::from(up_body),
+    )
+    .await;
+    assert_eq!(up.status, StatusCode::CREATED);
+
+    let ok = call(
+        &router,
+        "GET",
+        "/downloads/android/apk",
+        &[("range", "bytes=0-3")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(ok.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(ok.body, &bytes[0..=3]);
+
+    // Tamper upstream ETag -> metadata & HEAD fail closed with 503.
+    fsm.state.artifact.write().await.etag =
+        "\"0000000000000000000000000000000000000000000000000000000000000000\"".into();
+    assert_eq!(
+        call(&router, "GET", "/downloads/android", &[], Body::empty())
+            .await
+            .status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        call(
+            &router,
+            "HEAD",
+            "/downloads/android/apk",
+            &[],
+            Body::empty()
+        )
+        .await
+        .status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    fsm.task.abort();
+}

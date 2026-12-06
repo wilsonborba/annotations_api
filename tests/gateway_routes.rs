@@ -23,6 +23,9 @@ fn gateway_public(method: &str, path: &str) -> bool {
             | ("PUT" | "PATCH" | "DELETE", ["instant", _, "items", _])
             | ("GET", ["instant", _, "files", _])
             | ("PUT", ["instant", _, "files", _, "content"])
+            | ("GET", ["downloads", "android" | "linux-x64"])
+            | ("GET" | "HEAD", ["downloads", "android", "apk"])
+            | ("GET" | "HEAD", ["downloads", "linux-x64", "tar.gz"])
     )
 }
 
@@ -62,6 +65,12 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/instant/{code}/files", Access::Public),
     ("PUT", "/instant/{code}/files/{id}/content", Access::Public),
     ("GET", "/instant/{code}/files/{id}", Access::Public),
+    ("GET", "/downloads/android", Access::Public),
+    ("GET", "/downloads/android/apk", Access::Public),
+    ("HEAD", "/downloads/android/apk", Access::Public),
+    ("GET", "/downloads/linux-x64", Access::Public),
+    ("GET", "/downloads/linux-x64/tar.gz", Access::Public),
+    ("HEAD", "/downloads/linux-x64/tar.gz", Access::Public),
     // Signed-in session routes
     ("GET", "/models", Access::Session),
     ("GET", "/models/{model_version}", Access::Session),
@@ -177,6 +186,18 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     ("DELETE", "/admin/files/{file_id}", Access::Admin),
     ("GET", "/admin/files/{file_id}/content", Access::Admin),
     ("PUT", "/admin/files/{file_id}/content", Access::Admin),
+    ("GET", "/admin/downloads/{platform}", Access::Admin),
+    ("POST", "/admin/downloads/{platform}", Access::Admin),
+    (
+        "DELETE",
+        "/admin/downloads/{platform}/{release_id}",
+        Access::Admin,
+    ),
+    (
+        "POST",
+        "/admin/downloads/{platform}/{release_id}/activate",
+        Access::Admin,
+    ),
 ];
 
 const MVP_REMOVED_ROUTES: &[(&str, &str)] = &[
@@ -195,6 +216,8 @@ fn sample_path(pattern: &str) -> String {
         .replace("{author_id}", "author-1")
         .replace("{project_id}", "proj-1")
         .replace("{file_id}", "file-1")
+        .replace("{platform}", "android")
+        .replace("{release_id}", "rel-1")
         .replace("{model_version}", "v1.0.0")
         .replace("{download_id}", "dl-1")
         .replace("{run_id}", "run-1")
