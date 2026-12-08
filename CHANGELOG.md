@@ -1,3 +1,11 @@
+## [2.2.2] - 2026-12-08
+
+### 🐛 Bug Fixes
+
+- *(files)* Stream FSM downloads without a limit for the whole body. A download fails only when FSM sends no byte for 30 s; before, every download that took more than 30 s stopped (#46)
+- *(files)* Wait for large FSM uploads: 90 s plus 1 s per MiB, because FSM answers after its Google Drive upload. Deletes and album lists keep the 30 s limit (#46)
+- *(cleanup)* Keep cleanup ownership of an uncertain upload for one upload limit after expiry (#46)
+
 ## [2.2.0] - 2026-12-08
 
 ### Features

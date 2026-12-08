@@ -444,13 +444,7 @@ async fn upstream_fsm_header_mismatch_fails_closed_with_503() {
     let mut settings = Settings::load();
     settings.fsm_url = fsm.base_url.clone();
     settings.fsm_key = FSM_TOKEN.to_owned();
-    store.files = Files::new(
-        settings,
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap(),
-    );
+    store.files = Files::with_limit(settings, Duration::from_secs(2)).unwrap();
     let router = presentation::router(App { store });
 
     let up_body = multipart_body("BF", "2.0.0", "annotations-android.apk", bytes, &[]);

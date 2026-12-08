@@ -24,8 +24,16 @@ pub const ROOM_SECONDS: i64 = 900;
 pub const ROOM_CAS_ATTEMPTS: usize = 16;
 pub const UPLOAD_BYTES: i64 = 50_000_000;
 pub const CACHE_SECONDS: u64 = 120;
-/// Shared storage request bound, also used before sweeping uncertain temporary uploads.
+/// Storage request bound: the whole time of a small FSM request, and the longest
+/// wait for the next byte of an FSM download.
 pub const STORAGE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The longest time of one FSM upload of `bytes`, also used before sweeping
+/// uncertain temporary uploads. FSM answers only after its Google Drive upload:
+/// the bound allows 1 MiB/s and the recovery of one stalled Drive chunk.
+pub fn storage_upload_timeout(limit: std::time::Duration, bytes: u64) -> std::time::Duration {
+    limit * 3 + std::time::Duration::from_secs(bytes / (1024 * 1024))
+}
 
 /// Limits for v2 note documents (`note-original`, `note-typed`, `instant-room`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

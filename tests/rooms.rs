@@ -803,8 +803,20 @@ async fn slow_upload_stops_at_expiry_and_keeps_cleanup_ownership() {
         .unwrap();
     assert_eq!(response.status(), 410);
     assert!(store.transfers.get(&record.id).await.unwrap().is_some());
+    // FSM can still finish the upload until one upload limit after expiry.
+    let wait = annotations_api::core::storage_upload_timeout(
+        annotations_api::core::STORAGE_REQUEST_TIMEOUT,
+        record.bytes as u64,
+    )
+    .as_secs() as i64;
     assert_eq!(
-        annotations_api::domain::tasks::cleanup(&store, record.expires_at + 30)
+        annotations_api::domain::tasks::cleanup(&store, record.expires_at + wait - 1)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        annotations_api::domain::tasks::cleanup(&store, record.expires_at + wait)
             .await
             .unwrap(),
         1
