@@ -17,7 +17,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::{
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 const MULTIPART_OVERHEAD_BYTES: usize = 256 * 1024;
 
@@ -117,12 +121,145 @@ async fn linux_metadata(State(app): State<App>) -> Result<Response, NoteError> {
     metadata(&app, ReleasePlatform::LinuxX64).await
 }
 
+#[derive(Clone, Debug)]
+struct GithubAssetMeta {
+    version: String,
+    filename: String,
+    size_bytes: u64,
+    sha256: String,
+    download_url: String,
+}
+
+#[derive(Deserialize)]
+struct GithubReleaseResponse {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<GithubReleaseAsset>,
+}
+
+#[derive(Deserialize)]
+struct GithubReleaseAsset {
+    name: String,
+    size: u64,
+    digest: Option<String>,
+    browser_download_url: String,
+}
+
+type GithubReleaseCacheEntry = (String, Instant, Vec<GithubAssetMeta>);
+
+static GITHUB_CACHE: OnceLock<Mutex<Option<GithubReleaseCacheEntry>>> = OnceLock::new();
+
+fn github_client() -> Result<reqwest::Client, NoteError> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::limited(6))
+        .user_agent("annotations-api/2.2")
+        .build()
+        .map_err(|_| NoteError::from(crate::core::Error::unavailable()))
+}
+
+fn valid_hex_sha256(raw: &str) -> Option<String> {
+    let hex = raw.trim().strip_prefix("sha256:").unwrap_or(raw.trim()).to_ascii_lowercase();
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
+}
+
+async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError> {
+    if api_url.trim().is_empty() {
+        return Err(NoteError::from(crate::core::Error::unavailable()));
+    }
+    let cache = GITHUB_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((url, at, assets)) = guard.as_ref()
+        && url == api_url
+        && at.elapsed() < Duration::from_secs(300)
+    {
+        return Ok(assets.clone());
+    }
+    let client = github_client()?;
+    let release: GithubReleaseResponse = client
+        .get(api_url)
+        .header(header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?
+        .error_for_status()
+        .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?
+        .json()
+        .await
+        .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?;
+    let version = release.tag_name.trim().trim_start_matches('v').to_owned();
+    if version.is_empty() {
+        return Err(NoteError::from(crate::core::Error::unavailable()));
+    }
+    let sums_url = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS")
+        .map(|a| a.browser_download_url.clone());
+    let mut sum_by_name = std::collections::HashMap::new();
+    if let Some(url) = sums_url
+        && let Ok(resp) = client.get(&url).send().await
+        && let Ok(text) = resp.text().await
+    {
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(hash), Some(name)) = (parts.next(), parts.next())
+                && let Some(clean) = valid_hex_sha256(hash)
+            {
+                let fname = name.trim_start_matches("./").trim_start_matches('*');
+                sum_by_name.insert(fname.to_owned(), clean);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for asset in release.assets {
+        let sha256 = asset
+            .digest
+            .as_deref()
+            .and_then(valid_hex_sha256)
+            .or_else(|| sum_by_name.get(&asset.name).cloned());
+        let Some(sha256) = sha256 else {
+            continue;
+        };
+        if asset.size == 0 {
+            continue;
+        }
+        out.push(GithubAssetMeta {
+            version: version.clone(),
+            filename: asset.name,
+            size_bytes: asset.size,
+            sha256,
+            download_url: asset.browser_download_url,
+        });
+    }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((api_url.to_owned(), Instant::now(), out.clone()));
+    }
+    Ok(out)
+}
+
+async fn github_asset_for(
+    app: &App,
+    platform: ReleasePlatform,
+) -> Result<Option<GithubAssetMeta>, NoteError> {
+    if app.store.github_release_api_url.trim().is_empty() {
+        return Ok(None);
+    }
+    let target_name = match platform {
+        ReleasePlatform::Android => "annotations-android.apk",
+        ReleasePlatform::LinuxX64 => "annotations-linux-x64.tar.gz",
+    };
+    let assets = github_assets(&app.store.github_release_api_url).await?;
+    Ok(assets.into_iter().find(|a| a.filename == target_name))
+}
+
 async fn metadata(app: &App, platform: ReleasePlatform) -> Result<Response, NoteError> {
     let release = app_releases::get_active(&app.store, platform).await?;
     if let Some(release) = &release {
         let mut probe_headers = HeaderMap::new();
         probe_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-0"));
-        let _probe = stream_checked(
+        match stream_checked(
             app,
             &release.fsm_key,
             release.size_bytes,
@@ -131,14 +268,43 @@ async fn metadata(app: &App, platform: ReleasePlatform) -> Result<Response, Note
             &probe_headers,
             true,
         )
-        .await?;
+        .await
+        {
+            Ok(_) => {
+                return Ok(Json(Availability {
+                    available: true,
+                    version: Some(release.version.clone()),
+                    filename: Some(release.filename.clone()),
+                    size_bytes: Some(release.size_bytes),
+                    sha256: Some(release.sha256.clone()),
+                    download_path: platform.download_path(),
+                })
+                .into_response());
+            }
+            Err(err) => {
+                if app.store.github_release_api_url.trim().is_empty() {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    if let Some(gh) = github_asset_for(app, platform).await? {
+        return Ok(Json(Availability {
+            available: true,
+            version: Some(gh.version),
+            filename: Some(gh.filename),
+            size_bytes: Some(gh.size_bytes),
+            sha256: Some(gh.sha256),
+            download_path: platform.download_path(),
+        })
+        .into_response());
     }
     Ok(Json(Availability {
-        available: release.is_some(),
-        version: release.as_ref().map(|r| r.version.clone()),
-        filename: release.as_ref().map(|r| r.filename.clone()),
-        size_bytes: release.as_ref().map(|r| r.size_bytes),
-        sha256: release.as_ref().map(|r| r.sha256.clone()),
+        available: false,
+        version: None,
+        filename: None,
+        size_bytes: None,
+        sha256: None,
         download_path: platform.download_path(),
     })
     .into_response())
@@ -160,44 +326,135 @@ async fn linux_download(
     download(&app, ReleasePlatform::LinuxX64, method, &headers).await
 }
 
-async fn download(
-    app: &App,
-    platform: ReleasePlatform,
-    method: Method,
-    headers: &HeaderMap,
-) -> Result<Response, NoteError> {
-    let Some(release) = app_releases::get_active(&app.store, platform).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    };
-    let mut response = stream_checked(
-        app,
-        &release.fsm_key,
-        release.size_bytes,
-        &release.sha256,
-        HeaderValue::from_static(platform.content_type()),
-        headers,
-        method == Method::HEAD,
-    )
-    .await?;
+fn attach_download_headers(
+    response: &mut Response,
+    filename: &str,
+    sha256: &str,
+    head: bool,
+) {
     if response.status() != StatusCode::RANGE_NOT_SATISFIABLE {
         let response_headers = response.headers_mut();
-        if let Ok(etag) = HeaderValue::from_str(&format!("\"{}\"", release.sha256)) {
+        if let Ok(etag) = HeaderValue::from_str(&format!("\"{sha256}\"")) {
             response_headers.insert(header::ETAG, etag);
         }
         let disposition = format!(
             "attachment; filename*=UTF-8''{}",
-            url::form_urlencoded::byte_serialize(release.filename.as_bytes())
+            url::form_urlencoded::byte_serialize(filename.as_bytes())
                 .collect::<String>()
                 .replace('+', "%20")
         );
         if let Ok(value) = HeaderValue::from_str(&disposition) {
             response_headers.insert(header::CONTENT_DISPOSITION, value);
         }
-        if method == Method::HEAD {
+        if head {
             *response.body_mut() = Body::empty();
         }
     }
+}
+
+async fn stream_github_asset(
+    gh: &GithubAssetMeta,
+    platform: ReleasePlatform,
+    method: Method,
+    headers: &HeaderMap,
+) -> Result<Response, NoteError> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(900))
+        .redirect(reqwest::redirect::Policy::limited(6))
+        .user_agent("annotations-api/2.2")
+        .build()
+        .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?;
+    let mut req = client.request(
+        if method == Method::HEAD {
+            reqwest::Method::HEAD
+        } else {
+            reqwest::Method::GET
+        },
+        &gh.download_url,
+    );
+    if let Some(range) = headers.get(header::RANGE) {
+        req = req.header(header::RANGE, range);
+    }
+    let upstream = req
+        .send()
+        .await
+        .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?;
+    if !upstream.status().is_success() {
+        return Err(NoteError::from(crate::core::Error::unavailable()));
+    }
+    let status = upstream.status();
+    let content_length = upstream
+        .content_length()
+        .or_else(|| (status == StatusCode::OK).then_some(gh.size_bytes));
+    let content_range = upstream.headers().get(header::CONTENT_RANGE).cloned();
+    let mut response = if method == Method::HEAD {
+        Response::new(Body::empty())
+    } else {
+        Response::new(Body::from_stream(upstream.bytes_stream()))
+    };
+    *response.status_mut() = status;
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(platform.content_type()),
+    );
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Some(len) = content_length {
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    }
+    if let Some(cr) = content_range {
+        h.insert(header::CONTENT_RANGE, cr);
+    }
+    attach_download_headers(&mut response, &gh.filename, &gh.sha256, method == Method::HEAD);
     Ok(response)
+}
+
+async fn download(
+    app: &App,
+    platform: ReleasePlatform,
+    method: Method,
+    headers: &HeaderMap,
+) -> Result<Response, NoteError> {
+    if let Some(release) = app_releases::get_active(&app.store, platform).await? {
+        match stream_checked(
+            app,
+            &release.fsm_key,
+            release.size_bytes,
+            &release.sha256,
+            HeaderValue::from_static(platform.content_type()),
+            headers,
+            method == Method::HEAD,
+        )
+        .await
+        {
+            Ok(mut response) => {
+                attach_download_headers(
+                    &mut response,
+                    &release.filename,
+                    &release.sha256,
+                    method == Method::HEAD,
+                );
+                return Ok(response);
+            }
+            Err(err) => {
+                if app.store.github_release_api_url.trim().is_empty() {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    if let Some(gh) = github_asset_for(app, platform).await? {
+        return stream_github_asset(&gh, platform, method, headers).await;
+    }
+    Ok(StatusCode::NOT_FOUND.into_response())
 }
 
 async fn admin_list(

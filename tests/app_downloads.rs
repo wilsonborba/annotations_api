@@ -498,3 +498,68 @@ async fn upstream_fsm_header_mismatch_fails_closed_with_503() {
     );
     fsm.task.abort();
 }
+
+#[tokio::test]
+async fn github_release_fallback_proxies_metadata_and_apk_bytes_through_api() {
+    let apk_bytes = b"PK\x03\x04mock-apk-payload".to_vec();
+    let sha = format!("{:x}", Sha256::digest(&apk_bytes));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let base_meta = base.clone();
+    let apk_serve = apk_bytes.clone();
+    let sha_serve = sha.clone();
+    let gh_app = Router::new()
+        .route(
+            "/release",
+            get(move || {
+                let b = base_meta.clone();
+                let s = sha_serve.clone();
+                let sz = apk_serve.len() as u64;
+                async move {
+                    axum::Json(serde_json::json!({
+                        "tag_name": "v2.2.3",
+                        "assets": [{
+                            "name": "annotations-android.apk",
+                            "size": sz,
+                            "digest": format!("sha256:{s}"),
+                            "browser_download_url": format!("{b}/asset.apk")
+                        }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/asset.apk",
+            get(move || {
+                let body = apk_bytes.clone();
+                async move {
+                    (
+                        [(header::CONTENT_TYPE, "application/vnd.android.package-archive")],
+                        body,
+                    )
+                }
+            }),
+        );
+    let task = tokio::spawn(async move {
+        axum::serve(listener, gh_app).await.unwrap();
+    });
+
+    let mut store = Store::fixture().await;
+    store.github_release_api_url = format!("{base}/release");
+    let router = presentation::router(App { store });
+
+    let meta = call(&router, "GET", "/downloads/android", &[], Body::empty()).await;
+    assert_eq!(meta.status, StatusCode::OK);
+    let j = meta.json();
+    assert_eq!(j["available"], true);
+    assert_eq!(j["version"], "2.2.3");
+    assert_eq!(j["filename"], "annotations-android.apk");
+    assert_eq!(j["sha256"], sha);
+    assert_eq!(j["download_path"], "/downloads/android/apk");
+
+    let dl = call(&router, "GET", "/downloads/android/apk", &[], Body::empty()).await;
+    assert_eq!(dl.status, StatusCode::OK);
+    assert_eq!(dl.body, b"PK\x03\x04mock-apk-payload");
+    task.abort();
+}
