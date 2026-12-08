@@ -97,7 +97,7 @@ impl Store {
             cache: cache::Cache::new(redis.clone()),
             rooms: rooms::Rooms::new(redis.clone()),
             transfers: transfers::Transfers::new(redis.clone()),
-            files: files::Files::new(settings.clone(), http.clone()),
+            files: files::Files::new(settings.clone())?,
             training_limits: training::FeedbackLimiter::new(redis),
             cortex: cortex::HttpCortex::client(settings.cortex_url, http.clone()),
             plane: plane::HttpPlane::client(

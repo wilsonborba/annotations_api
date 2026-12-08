@@ -40,27 +40,48 @@ pub struct ReadExpectation<'a> {
 #[derive(Clone)]
 pub struct Files {
     pub settings: Option<Settings>,
-    pub http: reqwest::Client,
+    /// Uploads, deletes and album lists: each request has a limit for its whole time.
+    http: reqwest::Client,
+    /// Downloads: no limit for the whole body, which can go to a slow client for
+    /// minutes; a download fails only when FSM sends no byte for `limit`.
+    downloads: reqwest::Client,
+    limit: std::time::Duration,
     memory: Option<FixtureFiles>,
     /// Folder for upload staging (`UPLOAD_STAGING_DIR`); `None` is the system temp folder.
     staging: Option<std::path::PathBuf>,
 }
 impl Files {
-    pub fn new(settings: Settings, http: reqwest::Client) -> Self {
+    pub fn new(settings: Settings) -> Result<Self> {
+        Self::with_limit(settings, crate::core::STORAGE_REQUEST_TIMEOUT)
+    }
+    /// The adapter with another request limit (`STORAGE_REQUEST_TIMEOUT` in service).
+    pub fn with_limit(settings: Settings, limit: std::time::Duration) -> Result<Self> {
         let staging = Some(settings.upload_staging_dir.trim())
             .filter(|d| !d.is_empty())
             .map(std::path::PathBuf::from);
-        Self {
+        let client = || {
+            reqwest::Client::builder()
+                .connect_timeout(limit)
+                .redirect(reqwest::redirect::Policy::none())
+        };
+        Ok(Self {
             settings: Some(settings),
-            http,
+            http: client().build().map_err(|_| Error::unavailable())?,
+            downloads: client()
+                .read_timeout(limit)
+                .build()
+                .map_err(|_| Error::unavailable())?,
+            limit,
             memory: None,
             staging,
-        }
+        })
     }
     pub fn fixture() -> Self {
         Self {
             settings: None,
             http: reqwest::Client::new(),
+            downloads: reqwest::Client::new(),
+            limit: crate::core::STORAGE_REQUEST_TIMEOUT,
             memory: Some(Arc::default()),
             staging: None,
         }
@@ -131,6 +152,10 @@ impl Files {
         let value: serde_json::Value = self
             .http
             .post(self.url("")?.trim_end_matches('/'))
+            .timeout(crate::core::storage_upload_timeout(
+                self.limit,
+                size.max(0) as u64,
+            ))
             .bearer_auth(&s.fsm_key)
             .multipart(form)
             .send()
@@ -161,6 +186,7 @@ impl Files {
         let r = self
             .http
             .delete(self.url(key)?)
+            .timeout(self.limit)
             .bearer_auth(&s.fsm_key)
             .send()
             .await?;
@@ -198,7 +224,7 @@ impl Files {
             return Ok(axum::body::Body::from(part));
         }
         let s = self.settings.as_ref().ok_or_else(Error::unavailable)?;
-        let mut request = self.http.get(self.url(key)?).bearer_auth(&s.fsm_key);
+        let mut request = self.downloads.get(self.url(key)?).bearer_auth(&s.fsm_key);
         if let Some((first, last)) = range {
             request = request.header(reqwest::header::RANGE, format!("bytes={first}-{last}"));
         }
@@ -267,7 +293,7 @@ impl Files {
         }
 
         let s = self.settings.as_ref().ok_or_else(Error::unavailable)?;
-        let mut request = self.http.get(self.url(key)?).bearer_auth(&s.fsm_key);
+        let mut request = self.downloads.get(self.url(key)?).bearer_auth(&s.fsm_key);
         if let Some((first, last)) = range {
             request = request.header(reqwest::header::RANGE, format!("bytes={first}-{last}"));
         }
@@ -373,6 +399,7 @@ impl Files {
                 "{}/annotations/albums/{album}",
                 s.fsm_url.trim_end_matches('/')
             ))
+            .timeout(self.limit)
             .bearer_auth(&s.fsm_key)
             .send()
             .await?

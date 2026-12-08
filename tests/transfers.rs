@@ -680,7 +680,16 @@ async fn all_expired_states_release_allowance_and_cleanup_preserves_deduplicated
     let next = transfers::begin(&store, "next", "uploader", maximum, None, clock + 900)
         .await
         .unwrap();
-    assert_eq!(tasks::cleanup(&store, clock + 930).await.unwrap(), 2);
+    // Uncertain uploads keep cleanup ownership for one upload limit after expiry.
+    let swept = clock
+        + 900
+        + annotations_api::core::storage_upload_timeout(
+            annotations_api::core::STORAGE_REQUEST_TIMEOUT,
+            5,
+        )
+        .as_secs() as i64;
+    assert_eq!(tasks::cleanup(&store, swept - 1).await.unwrap(), 0);
+    assert_eq!(tasks::cleanup(&store, swept).await.unwrap(), 2);
     assert!(
         transfers::begin(
             &store,
@@ -688,7 +697,7 @@ async fn all_expired_states_release_allowance_and_cleanup_preserves_deduplicated
             "uploader",
             fixture::metadata(b"x"),
             None,
-            clock + 930
+            swept
         )
         .await
         .is_err()

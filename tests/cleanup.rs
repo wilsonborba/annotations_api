@@ -88,7 +88,7 @@ async fn cleanup_retries_after_file_storage_recovers() {
     let mut settings = annotations_api::core::Settings::load();
     settings.fsm_url = "http://127.0.0.1:1".into();
     settings.fsm_key = "fixture".into();
-    store.files = annotations_api::dal::files::Files::new(settings, reqwest::Client::new());
+    store.files = annotations_api::dal::files::Files::new(settings).unwrap();
     assert_eq!(tasks::cleanup(&store, clock + 900).await.unwrap(), 0);
     assert!(
         store
