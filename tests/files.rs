@@ -245,7 +245,7 @@ fn broken_fsm() -> Files {
     let mut settings = Settings::load();
     settings.fsm_url = "http://127.0.0.1:1".into();
     settings.fsm_key = "fixture".into();
-    Files::new(settings, reqwest::Client::new())
+    Files::new(settings).unwrap()
 }
 
 // Checklist: size or checksum mismatch never becomes ready; the type comes from the bytes.
@@ -1228,7 +1228,7 @@ async fn fsm_adapter_cuts_a_full_answer_to_the_range() {
     let mut settings = Settings::load();
     settings.fsm_url = format!("http://{address}");
     settings.fsm_key = "fixture".into();
-    let fsm = Files::new(settings, reqwest::Client::new());
+    let fsm = Files::new(settings).unwrap();
     for (first, last) in [(0u64, 9u64), (650, 1500), (2999, 2999), (700, 1399)] {
         let body = fsm.read_range("k", Some((first, last))).await.unwrap();
         let got = axum::body::to_bytes(body, usize::MAX).await.unwrap();
