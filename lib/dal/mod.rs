@@ -69,6 +69,7 @@ pub struct Store {
     /// Cloud transcription execution. No server runtime exists yet.
     pub execution: Arc<dyn execution::CloudExecution>,
     pub http: reqwest::Client,
+    pub github_release_api_url: String,
 }
 impl Store {
     pub async fn connect(settings: Settings) -> Result<Self> {
@@ -120,6 +121,9 @@ impl Store {
                 None => execution::none(),
             },
             http,
+            github_release_api_url: std::env::var("GITHUB_RELEASE_API_URL").unwrap_or_else(|_| {
+                "https://api.github.com/repos/wilsonborba/annotations/releases/latest".to_owned()
+            }),
         })
     }
     pub async fn fixture() -> Self {
@@ -151,6 +155,7 @@ impl Store {
             reports: Arc::new(reports::DisabledReports),
             execution: execution::none(),
             http: reqwest::Client::new(),
+            github_release_api_url: String::new(),
         }
     }
     /// True when the relational store is PostgreSQL. SQLite stands in for it in tests;

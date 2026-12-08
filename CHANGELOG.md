@@ -1,3 +1,8 @@
+## [2.2.0] - 2026-12-08
+
+### Features
+- Proxy GitHub Releases metadata and APK/Linux binaries through `/downloads/android` and `/downloads/android/apk` whenever FSM storage is empty or unavailable, keeping downloads on the Asodya domain.
+
 ## [2.1.2] - 2026-12-07
 
 ### 🐛 Bug Fixes
