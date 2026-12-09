@@ -1,3 +1,9 @@
+## [2.3.0] - 2026-12-09
+
+### 🐛 Bug Fixes
+
+- *(training)* `training export` writes the owner as `provenance.user_uuid_id`, and `training remove` takes `--user-uuid-id` instead of `--account`. The value is the gateway `x-uuid`; the `owner_id` column does not change (#47)
+
 ## [2.2.2] - 2026-12-08
 
 ### 🐛 Bug Fixes
