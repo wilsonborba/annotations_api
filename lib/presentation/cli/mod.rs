@@ -17,7 +17,7 @@ use sqlx::AnyPool;
 pub enum Target {
     Run(String),
     Note(String),
-    Account(String),
+    UserUuidId(String),
 }
 /// Which collected examples `training approve` or `training flag` updates.
 pub enum ReviewSelection {
@@ -56,7 +56,7 @@ impl Command {
         )
     }
 }
-const USAGE: &str = "Usage: annotations-api models register <manifest> | models activate <version> | models rollback | models withdraw <version> | training review [--limit <n>] | training approve (--run <run_id> [--event <id>] | --event <id>) | training flag (--run <run_id> [--event <id>] | --event <id>) | training export [--include-received] [--include-flagged] | training remove (--run <run_id> | --note <note_id> | --account <account_id>)";
+const USAGE: &str = "Usage: annotations-api models register <manifest> | models activate <version> | models rollback | models withdraw <version> | training review [--limit <n>] | training approve (--run <run_id> [--event <id>] | --event <id>) | training flag (--run <run_id> [--event <id>] | --event <id>) | training export [--include-received] [--include-flagged] | training remove (--run <run_id> | --note <note_id> | --user-uuid-id <user_uuid_id>)";
 pub fn parse(args: &[String]) -> anyhow::Result<Option<Command>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     Ok(match args.as_slice() {
@@ -109,8 +109,8 @@ pub fn parse(args: &[String]) -> anyhow::Result<Option<Command>> {
         ["training", "remove", "--note", id] => {
             Some(Command::TrainingRemove(Target::Note(id.to_string())))
         }
-        ["training", "remove", "--account", id] => {
-            Some(Command::TrainingRemove(Target::Account(id.to_string())))
+        ["training", "remove", "--user-uuid-id", id] => {
+            Some(Command::TrainingRemove(Target::UserUuidId(id.to_string())))
         }
         _ => anyhow::bail!(USAGE),
     })
@@ -182,7 +182,7 @@ pub async fn training(
                 let selection = match &target {
                     Target::Run(id) => Selection::Run(id),
                     Target::Note(id) => Selection::Note(id),
-                    Target::Account(id) => Selection::Account(id),
+                    Target::UserUuidId(id) => Selection::UserUuidId(id),
                 };
                 training::remove(store, selection)
                     .await
