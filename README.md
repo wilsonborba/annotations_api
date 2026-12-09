@@ -45,7 +45,7 @@ Examples stay until an administrator removes them; deleting a note keeps them.
 The server command line is the only way out and the only removal:
 
     annotations-api training export [--include-flagged] > examples.jsonl
-    annotations-api training remove --run <run_id> | --note <note_id> | --account <account_id>
+    annotations-api training remove --run <run_id> | --note <note_id> | --user-uuid-id <user_uuid_id>
 
 ## Setup and operations
 
