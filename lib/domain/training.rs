@@ -563,7 +563,7 @@ async fn export_line(store: &Store, row: &ExportRow) -> R<Value> {
         "schema_version": row.schema_version,
         "received_at": row.created_at,
         "provenance": {
-            "account_id": row.owner_id,
+            "user_uuid_id": row.owner_id,
             "run_id": row.run_id,
             "run_mode": row.mode,
             "language": row.language,
@@ -673,7 +673,7 @@ async fn set_review_status(store: &Store, target: ReviewTarget<'_>, status: &str
 /// and nothing else. Returns the number of examples removed.
 pub async fn remove(store: &Store, selection: Selection<'_>) -> R<usize> {
     let value = match &selection {
-        Selection::Run(v) | Selection::Note(v) | Selection::Account(v) => *v,
+        Selection::Run(v) | Selection::Note(v) | Selection::UserUuidId(v) => *v,
     };
     if !visible(value) {
         return Err(NoteError::invalid(

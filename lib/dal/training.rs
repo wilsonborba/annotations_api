@@ -72,7 +72,7 @@ pub enum ReviewTarget<'a> {
 pub enum Selection<'a> {
     Run(&'a str),
     Note(&'a str),
-    Account(&'a str),
+    UserUuidId(&'a str),
 }
 
 /// The CouchDB id of the selected ink of a run, when the run has ink.
@@ -283,7 +283,7 @@ pub async fn selected(
     let (column, value) = match selection {
         Selection::Run(v) => ("run_id", v),
         Selection::Note(v) => ("source_note_id", v),
-        Selection::Account(v) => ("owner_id", v),
+        Selection::UserUuidId(v) => ("owner_id", v),
     };
     Ok(sqlx::query(&format!(
         "SELECT feedback_id,document_id FROM training_feedback WHERE {column}=$1 ORDER BY feedback_id LIMIT $2"
