@@ -7,7 +7,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// Expired content is discarded. Only code and original expiry remain as tombstones.
+/// Expired content is discarded. Only code and last expiry remain as tombstones, so a
+/// read of an expired code says "expired" until a new room takes the code.
 #[derive(Default)]
 pub struct Memory {
     live: HashMap<String, Room>,
@@ -34,17 +35,17 @@ end
 if redis.call('EXISTS',KEYS[2])==1 then return {3,''} end
 return {0,''}
 "#;
+// A live room is never overwritten. After expiry the code takes a new room
+// with its own lifetime; the expired content is already gone, and its files
+// stay bound to the old expiry (annotations#84).
 const CREATE: &str = r#"
 local now=math.max(tonumber(ARGV[2]),tonumber(redis.call('TIME')[1]))
 local text=redis.call('GET',KEYS[1])
 if text then
     local previous=cjson.decode(text)
-    redis.call('SETNX',KEYS[2],tostring(previous.expires_at))
     if previous.expires_at>now then return {2,''} end
     redis.call('DEL',KEYS[1])
-    return {3,''}
 end
-if redis.call('EXISTS',KEYS[2])==1 then return {3,''} end
 local room=cjson.decode(ARGV[1])
 if room.expires_at<=now then return {3,''} end
 redis.call('SET',KEYS[2],tostring(room.expires_at))
@@ -129,18 +130,14 @@ impl Rooms {
         match self {
             Self::Memory(m) => {
                 let mut state = m.lock().unwrap();
-                if state.used.contains_key(&room.code) {
-                    if state
-                        .live
-                        .get(&room.code)
-                        .is_some_and(|r| r.expires_at > now)
-                    {
-                        return Err(Error::conflict(
-                            "room_exists: The room code is already in use",
-                        ));
-                    }
-                    state.live.remove(&room.code);
-                    return Err(expired());
+                if state
+                    .live
+                    .get(&room.code)
+                    .is_some_and(|r| r.expires_at > now)
+                {
+                    return Err(Error::conflict(
+                        "room_exists: The room code is already in use",
+                    ));
                 }
                 state.used.insert(room.code.clone(), room.expires_at);
                 state.live.insert(room.code.clone(), room.clone());
