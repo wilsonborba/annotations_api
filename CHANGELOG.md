@@ -1,3 +1,9 @@
+## [2.3.1] - 2026-12-09
+
+### 🐛 Bug Fixes
+
+- *(instant)* An expired room code takes a new room: `PUT /instant/{code}` after the expiry creates a new room with its own 15-minute lifetime and none of the old content. A live room is still never overwritten (409). Before, a code stayed blocked for ever after its first room, so names such as `test` showed "expired" on every try (annotations#84)
+
 ## [2.3.0] - 2026-12-09
 
 ### 🐛 Bug Fixes
