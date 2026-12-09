@@ -43,10 +43,11 @@ fn err_text(error: Failure) -> String {
     }
 }
 #[tokio::test]
-async fn existing_and_expired_codes_never_overwrite_or_restart() {
+async fn a_live_code_is_never_overwritten_and_an_expired_code_takes_a_new_room() {
     let store = fixture::store().await;
-    let first = fixture::create(&store, "fixed", 100).await;
-    for now in [200, 1000, 1001] {
+    let first = populated(&store, "fixed", 100).await;
+    assert_eq!(first.expires_at, 1000);
+    for now in [200, 999] {
         let error = rooms::create(
             &store,
             "fixed",
@@ -58,12 +59,49 @@ async fn existing_and_expired_codes_never_overwrite_or_restart() {
         )
         .await
         .unwrap_err();
-        assert_eq!(error.0.as_u16(), if now < 1000 { 409 } else { 410 });
+        assert_eq!(error.0.as_u16(), 409);
     }
-    assert_eq!(first.expires_at, 1000);
+    // The expired room is reported once as expired, never as missing.
     assert_eq!(
         store.rooms.get("fixed", 1001).await.unwrap_err().0.as_u16(),
         410
+    );
+    // A new room takes the code with its own lifetime and none of the old content.
+    let second = rooms::create(
+        &store,
+        "fixed",
+        Create {
+            schema_version: 1,
+            document: document(vec![]),
+        },
+        1001,
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.created_at, 1001);
+    assert_eq!(second.expires_at, 1901);
+    assert_eq!(second.revision, 0);
+    assert!(second.document["items"].as_array().unwrap().is_empty());
+    assert!(second.files.is_empty() && second.item_revisions.is_empty());
+    let read = store.rooms.get("fixed", 1002).await.unwrap();
+    assert_eq!(read.expires_at, 1901);
+    assert!(read.document["items"].as_array().unwrap().is_empty());
+    // The new room is live, so it is never overwritten either.
+    assert_eq!(
+        rooms::create(
+            &store,
+            "fixed",
+            Create {
+                schema_version: 1,
+                document: document(vec![]),
+            },
+            1002,
+        )
+        .await
+        .unwrap_err()
+        .0
+        .as_u16(),
+        409
     );
     assert_eq!(
         store
@@ -710,22 +748,6 @@ async fn redis_expiry_commit_boundary_discards_content_and_keeps_only_tombstone(
         store.rooms.get(&code, now).await.unwrap_err().0.as_u16(),
         410
     );
-    assert_eq!(
-        rooms::create(
-            &store,
-            &code,
-            Create {
-                schema_version: 1,
-                document: document(vec![])
-            },
-            annotations_api::core::now()
-        )
-        .await
-        .unwrap_err()
-        .0
-        .as_u16(),
-        410
-    );
     let mut connection = client.get_multiplexed_async_connection().await.unwrap();
     let content: Option<String> = redis::cmd("GET")
         .arg(format!("annotations:room:{code}"))
@@ -739,12 +761,49 @@ async fn redis_expiry_commit_boundary_discards_content_and_keeps_only_tombstone(
         .await
         .unwrap();
     assert_eq!(tombstone, room.expires_at.to_string());
-    let ttl: i64 = redis::cmd("TTL")
+    // An old caller time cannot recreate the room inside the old lifetime.
+    assert!(
+        rooms::create(
+            &store,
+            &code,
+            Create {
+                schema_version: 1,
+                document: document(vec![])
+            },
+            initial.created_at
+        )
+        .await
+        .is_err()
+    );
+    // A new room takes the expired code with a new lifetime and no old content.
+    let later = annotations_api::core::now();
+    let next = rooms::create(
+        &store,
+        &code,
+        Create {
+            schema_version: 1,
+            document: document(vec![]),
+        },
+        later,
+    )
+    .await
+    .unwrap();
+    assert!(next.expires_at > room.expires_at);
+    let read = store.rooms.get(&code, later).await.unwrap();
+    assert_eq!(read.revision, 0);
+    assert!(read.document["items"].as_array().unwrap().is_empty());
+    let tombstone: String = redis::cmd("GET")
         .arg(format!("annotations:room-used:{code}"))
         .query_async(&mut connection)
         .await
         .unwrap();
-    assert_eq!(ttl, -1);
+    assert_eq!(tombstone, next.expires_at.to_string());
+    let expiry: i64 = redis::cmd("EXPIRETIME")
+        .arg(format!("annotations:room:{code}"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(expiry, next.expires_at);
 }
 
 #[tokio::test]
