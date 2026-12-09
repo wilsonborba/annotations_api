@@ -561,7 +561,7 @@ async fn export_has_provenance_and_excludes_flagged_unless_asked() {
     assert_eq!(e2["schema_name"], "training-feedback");
     assert_eq!(e2["schema_version"], 1);
     let p = &e2["provenance"];
-    assert_eq!(p["account_id"], A);
+    assert_eq!(p["user_uuid_id"], A);
     assert_eq!(p["run_id"], run.as_str());
     assert_eq!(p["model_version"], "v1");
     assert_eq!(p["language"], "en");
@@ -679,7 +679,7 @@ async fn remove_deletes_the_selected_examples_and_only_them() {
     assert_eq!(r.body["status"], "completed");
 
     assert_eq!(
-        remove(&store, Target::Account(A.into())).await,
+        remove(&store, Target::UserUuidId(A.into())).await,
         "Removed training examples: 2"
     );
     let left = rows(&store).await;
@@ -687,7 +687,7 @@ async fn remove_deletes_the_selected_examples_and_only_them() {
     assert_eq!(left[0].0, b1);
     assert_eq!(documents(&store), 1);
     assert_eq!(
-        remove(&store, Target::Account("nobody".into())).await,
+        remove(&store, Target::UserUuidId("nobody".into())).await,
         "Removed training examples: 0"
     );
     assert_eq!(rows(&store).await.len(), 1);
@@ -759,8 +759,8 @@ fn training_commands_parse_strictly() {
         Some(Command::TrainingRemove(Target::Note(_)))
     ));
     assert!(matches!(
-        cli::parse(&args(&["training", "remove", "--account", "a1"])).unwrap(),
-        Some(Command::TrainingRemove(Target::Account(_)))
+        cli::parse(&args(&["training", "remove", "--user-uuid-id", "a1"])).unwrap(),
+        Some(Command::TrainingRemove(Target::UserUuidId(_)))
     ));
     for bad in [
         &["training"][..],
@@ -833,7 +833,7 @@ async fn review_approve_flag_and_default_approved_export() {
     let received_accounts: Vec<&str> = reviewed
         .iter()
         .filter(|l| l["status"] == "received")
-        .map(|l| l["provenance"]["account_id"].as_str().unwrap())
+        .map(|l| l["provenance"]["user_uuid_id"].as_str().unwrap())
         .collect();
     assert_eq!(received_accounts.len(), 2);
     assert!(received_accounts.contains(&A) && received_accounts.contains(&B));
@@ -841,7 +841,7 @@ async fn review_approve_flag_and_default_approved_export() {
     // Approve one event by example_id and one run by run_id.
     let a_sample = reviewed
         .iter()
-        .find(|l| l["status"] == "received" && l["provenance"]["account_id"] == A)
+        .find(|l| l["status"] == "received" && l["provenance"]["user_uuid_id"] == A)
         .unwrap();
     let a_event_id = a_sample["event_id"].as_str().unwrap().to_string();
     let a_example_id = a_sample["example_id"].as_str().unwrap().to_string();
