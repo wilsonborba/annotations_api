@@ -358,15 +358,16 @@ async fn register_report_ref(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), NoteError> {
-    let mut input: RegisterReportReferenceInput = serde_json::from_slice(&body)
+    let input: RegisterReportReferenceInput = serde_json::from_slice(&body)
         .map_err(|_| NoteError::invalid("invalid_body", "Invalid JSON body"))?;
-    if input.mode.as_deref().map(str::trim) == Some("create") {
-        input.project = Some(notes::reports_destination(
-            input.project.as_deref(),
-            reports_administrator(&headers),
-        )?);
-    }
-    let saved = notes::register_report_reference(&app.store, &owner, &note_id, input).await?;
+    let saved = notes::register_report_reference(
+        &app.store,
+        &owner,
+        &note_id,
+        input,
+        reports_administrator(&headers),
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(saved)))
 }
 
