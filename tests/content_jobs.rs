@@ -627,7 +627,7 @@ async fn server_restart_resumes_started_job_without_second_cortex_call_and_fails
 }
 
 #[tokio::test]
-async fn http_cortex_temporary_sync_201_result_persists_even_when_history_returns_404() {
+async fn http_cortex_temporary_sse_persists_answer_before_scoped_cleanup() {
     use annotations_api::dal::cortex::HttpCortex;
     use axum::{
         Json,
@@ -658,15 +658,16 @@ async fn http_cortex_temporary_sync_201_result_persists_even_when_history_return
                     assert_eq!(headers.get("x-uuid").unwrap(), A);
                     assert_eq!(payload["temporary"], true);
                     assert_eq!(payload["use_memory"], false);
-                    (
-                        StatusCode::CREATED,
-                        Json(json!({
-                            "session_id": "tmp-sess-1",
-                            "output_id": "tmp-out-1",
-                            "status": "done",
-                            "text": "Immediate temporary summary"
-                        })),
-                    )
+                    assert_eq!(payload["app_id"], "annotations");
+                    assert_eq!(payload["chat_origin"], "web");
+                    assert_eq!(payload["stream"], true);
+                    assert_eq!(payload["thinking"], false);
+                    ([("content-type", "text/event-stream")], concat!(
+                        "event: stage\ndata: {\"data\":{\"stage\":\"accept\",\"status\":\"started\"}}\n\n",
+                        "event: stage\ndata: {\"data\":{\"stage\":\"accept\",\"status\":\"started\",\"session_id\":\"019b07da-4870-7000-8000-000000000001\",\"output_id\":\"019b07da-4870-7000-8000-000000000002\"}}\n\n",
+                        "event: thinking\ndata: {\"data\":{\"text\":\"not public answer\"}}\n\n",
+                        "event: token\ndata: {\"data\":{\"text\":\"Immediate temporary summary\"}}\n\n",
+                        "event: done\ndata: {\"data\":{}}\n\n"))
                 },
             ),
         )
@@ -685,7 +686,7 @@ async fn http_cortex_temporary_sync_201_result_persists_even_when_history_return
             }),
         )
         .route(
-            "/chats/{sid}",
+            "/temporary/chats/{sid}",
             delete(move |Path(_sid): Path<String>| {
                 let dels = delete_hits_srv.clone();
                 async move {
@@ -693,7 +694,8 @@ async fn http_cortex_temporary_sync_201_result_persists_even_when_history_return
                     StatusCode::NO_CONTENT
                 }
             }),
-        );
+        )
+        .route("/temporary/files/{fid}", delete(|| async { StatusCode::NO_CONTENT }));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
