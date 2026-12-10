@@ -25,6 +25,7 @@ pub fn routes() -> Router<App> {
         .route("/me/content_jobs/{job_id}", get(detail))
         .route("/me/content_jobs/{job_id}/events", get(events))
         .route("/me/content_jobs/{job_id}/execution", delete(cancel))
+        .route("/me/content_jobs/{job_id}/inputs", delete(cleanup_inputs))
         .layer(DefaultBodyLimit::max(1_048_576))
 }
 
@@ -128,5 +129,15 @@ async fn cancel(
 ) -> Result<Json<serde_json::Value>, NoteError> {
     Ok(Json(
         content_jobs::cancel(&app.store, &owner, &job_id).await?,
+    ))
+}
+
+async fn cleanup_inputs(
+    State(app): State<App>,
+    Owner(owner): Owner,
+    Path(job_id): Path<String>,
+) -> Result<Json<serde_json::Value>, NoteError> {
+    Ok(Json(
+        content_jobs::cleanup_inputs(&app.store, &owner, &job_id).await?,
     ))
 }
