@@ -60,6 +60,15 @@ async fn call(
     for (k, v) in headers {
         request = request.header(*k, *v);
     }
+    // Custom-destination fixtures exercise the administrator path. Tests of an
+    // ordinary caller set their explicit gateway role below.
+    if body
+        .as_ref()
+        .is_some_and(|b| b["mode"] == "create" && b["project"] != "annotations")
+        && !headers.iter().any(|(k, _)| *k == "x-access-level")
+    {
+        request = request.header("x-access-level", "1");
+    }
     let request = match body {
         Some(b) => request
             .header("content-type", "application/json")

@@ -59,6 +59,15 @@ async fn call(
     for (k, v) in headers {
         request = request.header(*k, *v);
     }
+    // Custom-destination fixtures exercise the administrator path. Tests of an
+    // ordinary caller set their explicit gateway role below.
+    if body
+        .as_ref()
+        .is_some_and(|b| b["mode"] == "create" && b["project"] != "annotations")
+        && !headers.iter().any(|(k, _)| *k == "x-access-level")
+    {
+        request = request.header("x-access-level", "1");
+    }
     let request = match body {
         Some(b) => request
             .header("content-type", "application/json")
@@ -741,4 +750,105 @@ async fn owned_metadata_get_requires_exact_owner_and_item_identity() {
     assert!(client.owned_item_metadata(A, "item-1").await.is_err());
     server.abort();
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn annotation_destination_is_automatic_owner_scoped_and_admin_only_overridable() {
+    let (mut store, _) = setup().await;
+    let reports = MockReports::new();
+    store.reports = reports.clone();
+    let router = presentation::router(App {
+        store: store.clone(),
+    });
+    let destination = call(
+        &router,
+        "GET",
+        "/me/reports/destination",
+        Some(A),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(destination.status, StatusCode::OK);
+    assert_eq!(destination.body["project"], "annotations");
+    assert_eq!(destination.body["can_choose_project"], false);
+    let admin = call(
+        &router,
+        "GET",
+        "/me/reports/destination",
+        Some(A),
+        &[("x-access-level", "1")],
+        None,
+    )
+    .await;
+    assert_eq!(admin.body["can_choose_project"], true);
+    let note_a = peer_note(&router, "destination-a").await;
+    let note_b = create_original(&router, "user-b", "destination-b", original(0)).await;
+    let item =
+        json!({"title":"Personal annotation chart","template_id":"bar","template_version":1});
+    let denied = call(
+        &router,
+        "POST",
+        &format!("/me/notes/{note_a}/reports"),
+        Some(A),
+        &[("x-access-level", "2")],
+        Some(json!({"mode":"create","project":"cortex","operation_key":"blocked","item":item})),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM note_report_create_receipts").await,
+        0
+    );
+    let body = json!({"mode":"create","operation_key":"same-intent","item":item});
+    let first = call(
+        &router,
+        "POST",
+        &format!("/me/notes/{note_a}/reports"),
+        Some(A),
+        &[("x-access-level", "2")],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    let retry = call(
+        &router,
+        "POST",
+        &format!("/me/notes/{note_a}/reports"),
+        Some(A),
+        &[("x-access-level", "2")],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(retry.body["report_item_id"], first.body["report_item_id"]);
+    let second = call(
+        &router,
+        "POST",
+        &format!("/me/notes/{note_b}/reports"),
+        Some("user-b"),
+        &[("x-access-level", "2")],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(second.status, StatusCode::CREATED);
+    assert_ne!(second.body["report_item_id"], first.body["report_item_id"]);
+    let cross = call(
+        &router,
+        "POST",
+        &format!("/me/notes/{note_a}/reports"),
+        Some("user-b"),
+        &[("x-access-level", "2")],
+        Some(body),
+    )
+    .await;
+    assert_eq!(cross.status, StatusCode::NOT_FOUND);
+    let destinations: Vec<String> =
+        sqlx::query_scalar("SELECT project FROM note_report_create_receipts")
+            .fetch_all(&store.db)
+            .await
+            .unwrap();
+    assert_eq!(destinations, vec!["annotations", "annotations"]);
+    let custom = call(&router, "POST", &format!("/me/notes/{note_a}/reports"), Some(A), &[("x-access-level","1")],
+        Some(json!({"mode":"create","project":"admin-project","operation_key":"admin-intent","item":item}))).await;
+    assert_eq!(custom.status, StatusCode::CREATED, "{}", custom.body);
 }
