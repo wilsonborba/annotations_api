@@ -36,6 +36,7 @@ struct FakeArtifact {
 
 #[derive(Clone)]
 struct FakeFsm {
+    upload_delay: Arc<RwLock<Duration>>,
     artifact: Arc<RwLock<FakeArtifact>>,
     auth_headers: Arc<Mutex<Vec<String>>>,
 }
@@ -106,6 +107,7 @@ async fn fake_media(
 }
 
 async fn fake_upload(State(state): State<FakeFsm>, _body: axum::body::Bytes) -> Response<Body> {
+    tokio::time::sleep(*state.upload_delay.read().await).await;
     let artifact = state.artifact.read().await.clone();
     axum::Json(serde_json::json!({
         "item": {
@@ -122,6 +124,7 @@ async fn fake_upload(State(state): State<FakeFsm>, _body: axum::body::Bytes) -> 
 
 async fn start_fake_fsm(bytes: &[u8]) -> FakeServer {
     let state = FakeFsm {
+        upload_delay: Arc::new(RwLock::new(Duration::ZERO)),
         artifact: Arc::new(RwLock::new(FakeArtifact {
             status: StatusCode::OK,
             bytes: bytes.to_vec(),
@@ -529,7 +532,10 @@ async fn github_release_fallback_proxies_metadata_and_apk_bytes_through_api() {
                 let body = apk_bytes.clone();
                 async move {
                     (
-                        [(header::CONTENT_TYPE, "application/vnd.android.package-archive")],
+                        [(
+                            header::CONTENT_TYPE,
+                            "application/vnd.android.package-archive",
+                        )],
                         body,
                     )
                 }
@@ -556,4 +562,44 @@ async fn github_release_fallback_proxies_metadata_and_apk_bytes_through_api() {
     assert_eq!(dl.status, StatusCode::OK);
     assert_eq!(dl.body, b"PK\x03\x04mock-apk-payload");
     task.abort();
+}
+
+#[tokio::test]
+async fn release_upload_waits_for_storage_recovery_without_extending_note_uploads() {
+    let bytes = b"PK\x03\x04recovered-release";
+    let fsm = start_fake_fsm(bytes).await;
+    *fsm.state.upload_delay.write().await = Duration::from_millis(250);
+    let mut settings = Settings::load();
+    settings.fsm_url = fsm.base_url.clone();
+    settings.fsm_key = FSM_TOKEN.to_owned();
+    let files = Files::with_limit(settings, Duration::from_millis(30)).unwrap();
+    let staged = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(staged.path(), bytes).unwrap();
+    assert!(
+        files
+            .upload_path(
+                staged.path(),
+                "note.pdf",
+                "application/pdf",
+                "note",
+                bytes.len() as i64
+            )
+            .await
+            .is_err()
+    );
+    let artifact = files
+        .upload_release_path(
+            staged.path(),
+            "annotations-android.apk",
+            "application/vnd.android.package-archive",
+            "app-releases",
+            bytes.len() as i64,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        artifact.checksum_sha256,
+        format!("{:x}", Sha256::digest(bytes))
+    );
+    fsm.task.abort();
 }

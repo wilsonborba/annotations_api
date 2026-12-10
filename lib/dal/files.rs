@@ -117,6 +117,45 @@ impl Files {
         album: &str,
         size: i64,
     ) -> Result<File> {
+        self.upload_path_with_timeout(
+            path,
+            filename,
+            content_type,
+            album,
+            size,
+            crate::core::storage_upload_timeout(self.limit, size.max(0) as u64),
+        )
+        .await
+    }
+    /// Administrative release publication can wait for Drive chunk recovery.
+    /// Note uploads keep their existing bounded request and cleanup policy.
+    pub async fn upload_release_path(
+        &self,
+        path: &std::path::Path,
+        filename: &str,
+        content_type: &str,
+        album: &str,
+        size: i64,
+    ) -> Result<File> {
+        self.upload_path_with_timeout(
+            path,
+            filename,
+            content_type,
+            album,
+            size,
+            std::time::Duration::from_secs(600),
+        )
+        .await
+    }
+    async fn upload_path_with_timeout(
+        &self,
+        path: &std::path::Path,
+        filename: &str,
+        content_type: &str,
+        album: &str,
+        size: i64,
+        timeout: std::time::Duration,
+    ) -> Result<File> {
         if let Some(memory) = &self.memory {
             let bytes = tokio::fs::read(path)
                 .await
@@ -152,10 +191,7 @@ impl Files {
         let value: serde_json::Value = self
             .http
             .post(self.url("")?.trim_end_matches('/'))
-            .timeout(crate::core::storage_upload_timeout(
-                self.limit,
-                size.max(0) as u64,
-            ))
+            .timeout(timeout)
             .bearer_auth(&s.fsm_key)
             .multipart(form)
             .send()
