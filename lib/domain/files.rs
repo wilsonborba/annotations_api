@@ -213,6 +213,8 @@ pub struct Reservation {
     /// Lowercase hexadecimal SHA-256.
     pub checksum: String,
     pub purpose: Purpose,
+    /// Opt-in copy, never an original attachment. Legacy reservations default false.
+    pub temporary: bool,
 }
 impl Reservation {
     /// Parse and check a request body. Unknown fields are refused.
@@ -223,7 +225,15 @@ impl Reservation {
             .as_object()
             .ok_or_else(|| invalid("invalid_request", "The body is one JSON object"))?;
         if let Some(key) = map.keys().find(|k| {
-            !["filename", "content_type", "size", "checksum", "purpose"].contains(&k.as_str())
+            ![
+                "filename",
+                "content_type",
+                "size",
+                "checksum",
+                "purpose",
+                "temporary",
+            ]
+            .contains(&k.as_str())
         }) {
             return Err(invalid("unknown_field", &format!("Unknown field {key}")));
         }
@@ -234,6 +244,17 @@ impl Reservation {
                 "purpose must be attachment, transcription or content_job",
             )
         })?;
+        let temporary = match map.get("temporary") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(invalid("invalid_temporary", "temporary must be a boolean")),
+        };
+        if temporary && purpose != Purpose::ContentJob {
+            return Err(invalid(
+                "invalid_temporary",
+                "Only a content_job copy can be temporary",
+            ));
+        }
         let filename = text("filename").map(str::trim).unwrap_or_default();
         if filename.is_empty()
             || filename.chars().count() > FILE_LIMITS.max_filename_chars
@@ -288,6 +309,7 @@ impl Reservation {
             size,
             checksum,
             purpose,
+            temporary,
         })
     }
 }
@@ -304,6 +326,7 @@ pub struct Stored {
     pub size: i64,
     pub checksum: String,
     pub purpose: String,
+    pub temporary: bool,
     pub status: String,
     /// The bytes are of the type in `content_type` and that type has a preview
     /// (`PREVIEW_TYPES`). Every other file is a file card served as a download.
@@ -322,6 +345,7 @@ impl Stored {
             size: row.try_get("size_bytes")?,
             checksum: row.try_get("sha256")?,
             purpose: row.try_get("purpose")?,
+            temporary: row.try_get::<i64, _>("temporary_input")? == 1,
             status: row.try_get("status")?,
             preview: row.try_get::<i64, _>("preview")? == 1,
             created_at: row.try_get("created_at")?,
@@ -331,7 +355,7 @@ impl Stored {
     }
     /// The answer body of the file routes. No FSM key, no owner id.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "file_id": self.file_id,
             "filename": self.filename,
             "content_type": self.content_type,
@@ -342,11 +366,15 @@ impl Stored {
             "preview": self.preview,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
-        })
+        });
+        if self.temporary {
+            value["temporary"] = Value::Bool(true);
+        }
+        value
     }
 }
 
-const COLUMNS: &str = "file_id,owner_id,filename,content_type,size_bytes,sha256,purpose,status,preview,created_at,updated_at,fsm_reference";
+const COLUMNS: &str = "file_id,owner_id,filename,content_type,size_bytes,sha256,purpose,temporary_input,status,preview,created_at,updated_at,fsm_reference";
 
 async fn load(store: &Store, owner: &str, file_id: &str) -> R<Stored> {
     let row = sqlx::query(&format!(
@@ -380,7 +408,7 @@ pub async fn reserve(store: &Store, owner: &str, input: &Reservation) -> R<Store
         .bind(owner)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO files(file_id,owner_id,filename,sha256,size_bytes,content_type,purpose,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,'reserved',$8,$8)")
+    sqlx::query("INSERT INTO files(file_id,owner_id,filename,sha256,size_bytes,content_type,purpose,temporary_input,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'reserved',$9,$9)")
         .bind(&file_id)
         .bind(owner)
         .bind(&input.filename)
@@ -388,6 +416,7 @@ pub async fn reserve(store: &Store, owner: &str, input: &Reservation) -> R<Store
         .bind(input.size)
         .bind(&input.content_type)
         .bind(input.purpose.as_str())
+        .bind(if input.temporary {1_i64} else {0_i64})
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -728,6 +757,15 @@ pub async fn download(store: &Store, owner: &str, file_id: &str) -> R<Download> 
 /// upload runs. The FSM item is queued and deleted after the commit; FSM keeps
 /// the blob while another file still has an item of it.
 pub async fn release(store: &Store, owner: &str, file_id: &str) -> R<()> {
+    queue_release(store, owner, file_id).await?;
+    // The item is queued durably; the task retries what fails here.
+    if drain(store, core::now(), &FILE_SETTINGS).await.is_err() {
+        tracing::warn!("Released file cleanup is pending; it will retry");
+    }
+    Ok(())
+}
+
+async fn queue_release(store: &Store, owner: &str, file_id: &str) -> R<()> {
     let file = load(store, owner, file_id).await?;
     if file.status == "uploading" {
         return Err(conflict(
@@ -762,10 +800,6 @@ pub async fn release(store: &Store, owner: &str, file_id: &str) -> R<()> {
             .await?;
     }
     tx.commit().await?;
-    // The item is queued durably; the task retries what fails here.
-    if drain(store, core::now(), &FILE_SETTINGS).await.is_err() {
-        tracing::warn!("Released file cleanup is pending; it will retry");
-    }
     Ok(())
 }
 
@@ -857,6 +891,17 @@ pub struct Cleaned {
 /// grace period) and queue their FSM items, then delete queued FSM items.
 pub async fn cleanup(store: &Store, now: i64, settings: &FileSettings) -> R<Cleaned> {
     let mut out = Cleaned::default();
+    let expired = sqlx::query("SELECT file_id,owner_id FROM files f WHERE purpose='content_job' AND temporary_input=1 AND status<>'uploading' AND updated_at<$1 AND NOT EXISTS(SELECT 1 FROM file_references r WHERE r.file_id=f.file_id) ORDER BY updated_at,file_id LIMIT $2")
+        .bind(now - 3600).bind(settings.batch).fetch_all(&store.db).await?;
+    for row in expired {
+        // release() repeats the reference check atomically and queues physical
+        // cleanup durably. A simultaneously attached original is preserved.
+        let owner: String = row.get("owner_id");
+        let id: String = row.get("file_id");
+        if let Err(error) = queue_release(store, &owner, &id).await {
+            tracing::warn!(code=%error.code,"Temporary job input expiry remains pending");
+        }
+    }
     let stopped = sqlx::query("SELECT file_id,updated_at FROM files WHERE status='uploading' AND updated_at<$1 ORDER BY updated_at,file_id LIMIT $2")
         .bind(now - settings.grace_seconds)
         .bind(settings.batch)

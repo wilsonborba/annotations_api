@@ -213,6 +213,11 @@ async fn call(
 }
 
 async fn upload_ready_text(router: &Router, owner: &str, text: &[u8]) -> String {
+    upload_text_for(router, owner, text, "content_job").await
+}
+async fn upload_text_for(router: &Router, owner: &str, text: &[u8], purpose: &str) -> String {
+    let temporary = purpose == "temporary_content_job";
+    let purpose = if temporary { "content_job" } else { purpose };
     let sha = format!("{:x}", Sha256::digest(text));
     let (status, res) = call(
         router,
@@ -224,7 +229,8 @@ async fn upload_ready_text(router: &Router, owner: &str, text: &[u8]) -> String 
             "content_type": "text/plain",
             "size": text.len(),
             "checksum": sha,
-            "purpose": "content_job"
+            "purpose": purpose,
+            "temporary": temporary
         })),
     )
     .await;
@@ -751,4 +757,203 @@ async fn http_cortex_temporary_sse_persists_answer_before_scoped_cleanup() {
     assert_eq!(final_job["draft"]["text"], "Immediate temporary summary");
     assert_eq!(history_hits.load(Ordering::SeqCst), 0);
     assert_eq!(delete_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn temporary_input_is_purged_after_private_draft_and_retry_keeps_the_ledger() {
+    let cortex = MockCortex::new();
+    cortex.return_immediate.store(true, Ordering::SeqCst);
+    let (store, router) = setup(cortex.clone()).await;
+    let temporary = upload_text_for(
+        &router,
+        A,
+        b"Temporary owner note copy",
+        "temporary_content_job",
+    )
+    .await;
+    let original = upload_text_for(&router, A, b"Original owner attachment", "attachment").await;
+    let body = json!({"client_job_id":"temporary-qa","kind":"extraction","text":"Question","file_ids":[temporary,original]});
+    let (status, created) = call(
+        &router,
+        "POST",
+        "/me/content_jobs",
+        Some(A),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["job_id"].as_str().unwrap();
+    let mut result = Value::Null;
+    for _ in 0..100 {
+        result = call(
+            &router,
+            "GET",
+            &format!("/me/content_jobs/{id}"),
+            Some(A),
+            None,
+        )
+        .await
+        .1;
+        if result["status"] == "completed"
+            && call(
+                &router,
+                "GET",
+                &format!("/me/files/{temporary}"),
+                Some(A),
+                None,
+            )
+            .await
+            .0 == StatusCode::NOT_FOUND
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(result["draft_saved"], true);
+    assert_eq!(
+        call(
+            &router,
+            "GET",
+            &format!("/me/files/{temporary}"),
+            Some(A),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &router,
+            "GET",
+            &format!("/me/files/{original}"),
+            Some(A),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM content_job_files WHERE job_id=$1")
+        .bind(id)
+        .fetch_one(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 2,
+        "historical IDs and Cortex cleanup IDs remain without requiring retained bytes"
+    );
+    let (again, replayed) = call(&router, "POST", "/me/content_jobs", Some(A), Some(body)).await;
+    assert_eq!(again, StatusCode::OK);
+    assert_eq!(replayed["job_id"], id);
+    assert_eq!(replayed["draft"], result["draft"]);
+    assert_eq!(cortex.starts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn owner_terminal_cleanup_preserves_originals_shared_inputs_and_private_draft() {
+    let cortex = MockCortex::new();
+    let (store, router) = setup(cortex.clone()).await;
+    let legacy = upload_text_for(&router, A, b"Legacy Q&A-only copy", "content_job").await;
+    let original = upload_text_for(&router, A, b"Original resource stays", "attachment").await;
+    let shared = upload_text_for(&router, A, b"Shared job copy stays", "content_job").await;
+    sqlx::query("INSERT INTO file_references(file_id,reference_kind,reference_id) VALUES($1,'note_revision','protected-owned-revision')").bind(&shared).execute(&store.db).await.unwrap();
+    let (_,created)=call(&router,"POST","/me/content_jobs",Some(A),Some(json!({"client_job_id":"legacy-owner-cleanup","kind":"extraction","text":"Question","file_ids":[legacy,original,shared]}))).await;
+    let id = created["job_id"].as_str().unwrap();
+    assert_eq!(
+        call(
+            &router,
+            "DELETE",
+            &format!("/me/content_jobs/{id}/inputs"),
+            Some(A),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &router,
+            "DELETE",
+            &format!("/me/content_jobs/{id}/inputs"),
+            Some(B),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    cortex.allow_finish.notify_one();
+    let mut draft = Value::Null;
+    for _ in 0..100 {
+        let result = call(
+            &router,
+            "GET",
+            &format!("/me/content_jobs/{id}"),
+            Some(A),
+            None,
+        )
+        .await
+        .1;
+        if result["status"] == "completed" {
+            draft = result["draft"].clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!draft.is_null());
+    let (status, cleaned) = call(
+        &router,
+        "DELETE",
+        &format!("/me/content_jobs/{id}/inputs"),
+        Some(A),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleaned}");
+    assert_eq!(cleaned["deleted_input_copies"], 1);
+    assert_eq!(cleaned["protected_originals_or_shared_inputs"], 2);
+    for file in [&original, &shared] {
+        assert_eq!(
+            call(&router, "GET", &format!("/me/files/{file}"), Some(A), None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        call(
+            &router,
+            "GET",
+            &format!("/me/files/{legacy}"),
+            Some(A),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, repeated) = call(
+        &router,
+        "DELETE",
+        &format!("/me/content_jobs/{id}/inputs"),
+        Some(A),
+        None,
+    )
+    .await;
+    assert_eq!(repeated["deleted_input_copies"], 0);
+    assert_eq!(
+        call(
+            &router,
+            "GET",
+            &format!("/me/content_jobs/{id}"),
+            Some(A),
+            None
+        )
+        .await
+        .1["draft"],
+        draft
+    );
 }

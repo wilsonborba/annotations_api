@@ -134,7 +134,7 @@ pub async fn list_notes(store: &Store, query: &NoteQuery) -> R<Value> {
     };
     let (after_time, after_id) = notes::keyset_cursor(query.cursor.as_deref())?;
     let rows = sqlx::query(&format!(
-        "SELECT {},n.owner_id FROM notes n LEFT JOIN note_titles t ON t.note_id=n.note_id \
+        "SELECT {},n.owner_id FROM notes n LEFT JOIN note_titles t ON t.note_id=n.note_id LEFT JOIN note_provenance p ON p.note_id=n.note_id \
          WHERE ($1='' OR n.owner_id=$1) \
          AND ($2=0 OR ($2=1)=EXISTS(SELECT 1 FROM note_published_representations p WHERE p.note_id=n.note_id)) \
          AND ($3=0 OR n.updated_at<$4 OR (n.updated_at=$4 AND n.note_id<$5)) \
