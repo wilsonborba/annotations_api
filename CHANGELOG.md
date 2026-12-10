@@ -1,3 +1,7 @@
+## 2.6.2
+
+- Let administrative release uploads await bounded storage recovery for up to600seconds. Ordinary note/file upload bounds and cleanup remain unchanged.
+
 ## 2.6.1
 
 - Permit explicitly selected UTF-8 CSV resources for temporary content jobs, preserving the original MIME/filename and existing owner checks. Cortex already supports text/csv extraction.
