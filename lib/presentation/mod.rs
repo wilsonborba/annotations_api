@@ -19,7 +19,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     routing::{get, post},
 };
 pub fn router(app: App) -> Router {
@@ -74,9 +74,22 @@ async fn draft(
 ) -> Result<Json<serde_json::Value>> {
     Ok(Json(schemas::draft(&app.store, input).await?))
 }
+#[derive(serde::Deserialize)]
+struct PublishOptions {
+    make_default: Option<bool>,
+}
 async fn publish(
     State(app): State<App>,
     Path((name, version)): Path<(String, i64)>,
+    Query(options): Query<PublishOptions>,
 ) -> Result<Json<serde_json::Value>> {
-    Ok(Json(schemas::publish(&app.store, &name, version).await?))
+    Ok(Json(
+        schemas::publish_with_default(
+            &app.store,
+            &name,
+            version,
+            options.make_default.unwrap_or(true),
+        )
+        .await?,
+    ))
 }

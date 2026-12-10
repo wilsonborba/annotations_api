@@ -932,12 +932,12 @@ pub async fn patch(
             "Replace the typed representation with PUT",
         ));
     }
-    allow(&body, &["original", "metadata"], "")?;
+    allow(&body, &["original", "metadata", "schema_version"], "")?;
     let representations = match body.get("original") {
         None => vec![],
         Some(op) => vec![RepresentationInput {
             representation: Representation::Original,
-            schema_version: None,
+            schema_version: schema_version(&body, "")?,
             content: Content::Operation(op.clone()),
             source_revision_id: None,
         }],

@@ -1,3 +1,9 @@
+## 2.4.0 — 2026-12-10
+
+- Support opt-in note-original v2 standalone tables with strict typed-cell and rich-text validation. Keep v1 immutable and default; v2 publication requires make_default=false.
+- Reject content saves and operations that omit or downgrade an existing newer representation version, preserving revision conflict checks and metadata-only compatibility.
+- Cover mixed-client v1/v2 persistence, opaque roundtrips and malformed table data. No document bulk migration.
+
 ## 2.3.2 — 2026-12-10
 
 - Resolve a dedicated Annotations destination for ordinary chart creators and enforce the gateway-verified administrator distinction at the Notes boundary.
