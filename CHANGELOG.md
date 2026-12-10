@@ -1,3 +1,7 @@
+## 2.6.3
+
+- Protect the active Android APK from administrative deletion. Serialize activation of an existing release against deletion with a PostgreSQL target-row lock, condition inactive deletion atomically, and roll back missing-target activation. Linux deletion behavior is preserved.
+
 ## 2.6.2
 
 - Let administrative release uploads await bounded storage recovery for up to600seconds. Ordinary note/file upload bounds and cleanup remain unchanged.
