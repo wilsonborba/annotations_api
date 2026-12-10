@@ -616,3 +616,172 @@ async fn release_upload_waits_for_storage_recovery_without_extending_note_upload
     );
     fsm.task.abort();
 }
+
+#[tokio::test]
+async fn mixed_github_history_keeps_each_platform_and_pins_active_integrity() {
+    use annotations_api::dal::app_releases::{self, NewAppRelease, ReleasePlatform};
+    let apk = b"PK\x03\x04android-260".to_vec();
+    let linux = b"\x1f\x8blinux-261".to_vec();
+    let apk_sha = format!("{:x}", Sha256::digest(&apk));
+    let linux_sha = format!("{:x}", Sha256::digest(&linux));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let android_release = serde_json::json!({"tag_name":"v2.6.0","assets":[{"name":"annotations-android.apk","size":apk.len(),"digest":format!("sha256:{apk_sha}"),"browser_download_url":format!("{base}/asset.apk")}]});
+    let linux_release = serde_json::json!({"tag_name":"v2.6.1","assets":[{"name":"annotations-linux-x64.tar.gz","size":linux.len(),"digest":format!("sha256:{linux_sha}"),"browser_download_url":format!("{base}/asset.tar.gz")}]});
+    let mut unpublished = android_release.clone();
+    unpublished["tag_name"] = "v9.9.9".into();
+    unpublished["draft"] = true.into();
+    let history = serde_json::json!([unpublished, linux_release.clone(), android_release.clone()]);
+    let latest = linux_release.clone();
+    let tagged_android = android_release.clone();
+    let tagged_linux = linux_release.clone();
+    let served_apk = apk.clone();
+    let served_linux = linux.clone();
+    let gh = Router::new()
+        .route(
+            "/releases/latest",
+            get(move || {
+                let value = latest.clone();
+                async move { axum::Json(value) }
+            }),
+        )
+        .route(
+            "/releases",
+            get(move || {
+                let value = history.clone();
+                async move { axum::Json(value) }
+            }),
+        )
+        .route(
+            "/releases/tags/v2.6.0",
+            get(move || {
+                let value = tagged_android.clone();
+                async move { axum::Json(value) }
+            }),
+        )
+        .route(
+            "/releases/tags/v2.6.1",
+            get(move || {
+                let value = tagged_linux.clone();
+                async move { axum::Json(value) }
+            }),
+        )
+        .route(
+            "/asset.apk",
+            get(move || {
+                let bytes = served_apk.clone();
+                async move {
+                    (
+                        [(
+                            header::CONTENT_TYPE,
+                            "application/vnd.android.package-archive",
+                        )],
+                        bytes,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/asset.tar.gz",
+            get(move || {
+                let bytes = served_linux.clone();
+                async move { ([(header::CONTENT_TYPE, "application/gzip")], bytes) }
+            }),
+        );
+    let task = tokio::spawn(async move {
+        axum::serve(listener, gh).await.unwrap();
+    });
+    let mut store = Store::fixture().await;
+    store.github_release_api_url = format!("{base}/releases/latest");
+    let router = presentation::router(App {
+        store: store.clone(),
+    });
+    // No stable pointer: a newer Linux-only release must not hide Android.
+    for (path, version, expected) in [
+        ("android", "2.6.0", &apk_sha),
+        ("linux-x64", "2.6.1", &linux_sha),
+    ] {
+        let response = call(
+            &router,
+            "GET",
+            &format!("/downloads/{path}"),
+            &[],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.json()["version"], version);
+        assert_eq!(response.json()["sha256"], *expected);
+    }
+    // Active pointers pin exact archived bytes even while FSM has no copy.
+    for (platform, version, bytes, sha, filename, id) in [
+        (
+            ReleasePlatform::Android,
+            "2.6.0",
+            &apk,
+            &apk_sha,
+            "annotations-android.apk",
+            "android-active",
+        ),
+        (
+            ReleasePlatform::LinuxX64,
+            "2.6.1",
+            &linux,
+            &linux_sha,
+            "annotations-linux-x64.tar.gz",
+            "linux-active",
+        ),
+    ] {
+        app_releases::insert(
+            &store,
+            NewAppRelease {
+                release_id: id.into(),
+                platform,
+                version: version.into(),
+                fsm_key: RELEASE_KEY.into(),
+                sha256: sha.clone(),
+                size_bytes: bytes.len() as u64,
+                filename: filename.into(),
+                activate: true,
+                created_by: None,
+                document_id: format!("release-{id}"),
+                version_code: None,
+                release_notes: None,
+                channel: Some("stable".into()),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let android_meta = call(&router, "GET", "/downloads/android", &[], Body::empty()).await;
+    assert_eq!(android_meta.json()["version"], "2.6.0");
+    assert_eq!(android_meta.json()["sha256"], apk_sha);
+    let android_bytes = call(&router, "GET", "/downloads/android/apk", &[], Body::empty()).await;
+    assert_eq!(android_bytes.status, StatusCode::OK);
+    assert_eq!(android_bytes.body, apk);
+    let linux_bytes = call(
+        &router,
+        "GET",
+        "/downloads/linux-x64/tar.gz",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(linux_bytes.status, StatusCode::OK);
+    assert_eq!(linux_bytes.body, linux);
+    // A same-version artifact with another digest cannot silently replace it.
+    sqlx::query("UPDATE app_releases SET sha256=$1 WHERE release_id='android-active'")
+        .bind("0".repeat(64))
+        .execute(&store.db)
+        .await
+        .unwrap();
+    let rejected = call(&router, "GET", "/downloads/android", &[], Body::empty()).await;
+    assert_eq!(rejected.json()["available"], false);
+    assert_eq!(
+        call(&router, "GET", "/downloads/android/apk", &[], Body::empty())
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    task.abort();
+}

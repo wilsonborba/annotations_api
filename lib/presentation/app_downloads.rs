@@ -135,6 +135,10 @@ struct GithubReleaseResponse {
     tag_name: String,
     #[serde(default)]
     assets: Vec<GithubReleaseAsset>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
 }
 
 #[derive(Deserialize)]
@@ -145,9 +149,9 @@ struct GithubReleaseAsset {
     browser_download_url: String,
 }
 
-type GithubReleaseCacheEntry = (String, Instant, Vec<GithubAssetMeta>);
+type GithubReleaseCache = std::collections::HashMap<String, (Instant, Vec<GithubAssetMeta>)>;
 
-static GITHUB_CACHE: OnceLock<Mutex<Option<GithubReleaseCacheEntry>>> = OnceLock::new();
+static GITHUB_CACHE: OnceLock<Mutex<GithubReleaseCache>> = OnceLock::new();
 
 fn github_client() -> Result<reqwest::Client, NoteError> {
     reqwest::Client::builder()
@@ -160,7 +164,11 @@ fn github_client() -> Result<reqwest::Client, NoteError> {
 }
 
 fn valid_hex_sha256(raw: &str) -> Option<String> {
-    let hex = raw.trim().strip_prefix("sha256:").unwrap_or(raw.trim()).to_ascii_lowercase();
+    let hex = raw
+        .trim()
+        .strip_prefix("sha256:")
+        .unwrap_or(raw.trim())
+        .to_ascii_lowercase();
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }
 
@@ -168,16 +176,15 @@ async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError>
     if api_url.trim().is_empty() {
         return Err(NoteError::from(crate::core::Error::unavailable()));
     }
-    let cache = GITHUB_CACHE.get_or_init(|| Mutex::new(None));
+    let cache = GITHUB_CACHE.get_or_init(|| Mutex::new(GithubReleaseCache::new()));
     if let Ok(guard) = cache.lock()
-        && let Some((url, at, assets)) = guard.as_ref()
-        && url == api_url
+        && let Some((at, assets)) = guard.get(api_url)
         && at.elapsed() < Duration::from_secs(300)
     {
         return Ok(assets.clone());
     }
     let client = github_client()?;
-    let release: GithubReleaseResponse = client
+    let payload: serde_json::Value = client
         .get(api_url)
         .header(header::ACCEPT, "application/vnd.github+json")
         .send()
@@ -188,53 +195,91 @@ async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError>
         .json()
         .await
         .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?;
-    let version = release.tag_name.trim().trim_start_matches('v').to_owned();
-    if version.is_empty() {
-        return Err(NoteError::from(crate::core::Error::unavailable()));
-    }
-    let sums_url = release
-        .assets
-        .iter()
-        .find(|a| a.name == "SHA256SUMS")
-        .map(|a| a.browser_download_url.clone());
-    let mut sum_by_name = std::collections::HashMap::new();
-    if let Some(url) = sums_url
-        && let Ok(resp) = client.get(&url).send().await
-        && let Ok(text) = resp.text().await
-    {
-        for line in text.lines() {
-            let mut parts = line.split_whitespace();
-            if let (Some(hash), Some(name)) = (parts.next(), parts.next())
-                && let Some(clean) = valid_hex_sha256(hash)
-            {
-                let fname = name.trim_start_matches("./").trim_start_matches('*');
-                sum_by_name.insert(fname.to_owned(), clean);
+    let releases: Vec<GithubReleaseResponse> = serde_json::from_value(if payload.is_array() {
+        payload
+    } else {
+        serde_json::json!([payload])
+    })
+    .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?;
+    let mut out = Vec::new();
+    for release in releases.into_iter().take(100) {
+        if release.draft || release.prerelease {
+            continue;
+        }
+        if out
+            .iter()
+            .any(|a: &GithubAssetMeta| a.filename == "annotations-android.apk")
+            && out
+                .iter()
+                .any(|a| a.filename == "annotations-linux-x64.tar.gz")
+        {
+            break;
+        }
+        let version = release.tag_name.trim().trim_start_matches('v').to_owned();
+        if version.is_empty() {
+            return Err(NoteError::from(crate::core::Error::unavailable()));
+        }
+        let sums_url = release
+            .assets
+            .iter()
+            .find(|a| a.name == "SHA256SUMS")
+            .map(|a| a.browser_download_url.clone());
+        let mut sum_by_name = std::collections::HashMap::new();
+        let needs_sums = release.assets.iter().any(|a| {
+            matches!(
+                a.name.as_str(),
+                "annotations-android.apk" | "annotations-linux-x64.tar.gz"
+            ) && a.digest.as_deref().and_then(valid_hex_sha256).is_none()
+        });
+        if needs_sums
+            && let Some(url) = sums_url
+            && let Ok(resp) = client.get(&url).send().await
+            && let Ok(text) = resp.text().await
+        {
+            for line in text.lines() {
+                let mut parts = line.split_whitespace();
+                if let (Some(hash), Some(name)) = (parts.next(), parts.next())
+                    && let Some(clean) = valid_hex_sha256(hash)
+                {
+                    let fname = name.trim_start_matches("./").trim_start_matches('*');
+                    sum_by_name.insert(fname.to_owned(), clean);
+                }
             }
         }
-    }
-    let mut out = Vec::new();
-    for asset in release.assets {
-        let sha256 = asset
-            .digest
-            .as_deref()
-            .and_then(valid_hex_sha256)
-            .or_else(|| sum_by_name.get(&asset.name).cloned());
-        let Some(sha256) = sha256 else {
-            continue;
-        };
-        if asset.size == 0 {
-            continue;
+        for asset in release.assets {
+            if !matches!(
+                asset.name.as_str(),
+                "annotations-android.apk" | "annotations-linux-x64.tar.gz"
+            ) || out.iter().any(|a| a.filename == asset.name)
+            {
+                continue;
+            }
+            let sha256 = asset
+                .digest
+                .as_deref()
+                .and_then(valid_hex_sha256)
+                .or_else(|| sum_by_name.get(&asset.name).cloned());
+            let Some(sha256) = sha256 else {
+                continue;
+            };
+            if asset.size == 0 {
+                continue;
+            }
+            out.push(GithubAssetMeta {
+                version: version.clone(),
+                filename: asset.name,
+                size_bytes: asset.size,
+                sha256,
+                download_url: asset.browser_download_url,
+            });
         }
-        out.push(GithubAssetMeta {
-            version: version.clone(),
-            filename: asset.name,
-            size_bytes: asset.size,
-            sha256,
-            download_url: asset.browser_download_url,
-        });
     }
     if let Ok(mut guard) = cache.lock() {
-        *guard = Some((api_url.to_owned(), Instant::now(), out.clone()));
+        guard.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
+        if guard.len() >= 16 {
+            guard.clear();
+        }
+        guard.insert(api_url.to_owned(), (Instant::now(), out.clone()));
     }
     Ok(out)
 }
@@ -250,8 +295,28 @@ async fn github_asset_for(
         ReleasePlatform::Android => "annotations-android.apk",
         ReleasePlatform::LinuxX64 => "annotations-linux-x64.tar.gz",
     };
-    let assets = github_assets(&app.store.github_release_api_url).await?;
-    Ok(assets.into_iter().find(|a| a.filename == target_name))
+    // A Linux-only latest tag must never replace or hide the active Android
+    // release. With an active pointer, resolve its tag and require exact bytes.
+    // Without one, use bounded published history independently per platform.
+    let active = app_releases::get_active(&app.store, platform).await?;
+    let configured = app.store.github_release_api_url.trim();
+    let api_url = if let Some(root) = configured.strip_suffix("/latest") {
+        match &active {
+            Some(release) => format!("{root}/tags/v{}", release.version),
+            None => format!("{root}?per_page=100"),
+        }
+    } else {
+        configured.to_owned()
+    };
+    let assets = github_assets(&api_url).await?;
+    Ok(assets.into_iter().find(|a| {
+        a.filename == target_name
+            && active.as_ref().is_none_or(|release| {
+                a.version == release.version
+                    && a.sha256 == release.sha256
+                    && a.size_bytes == release.size_bytes
+            })
+    }))
 }
 
 async fn metadata(app: &App, platform: ReleasePlatform) -> Result<Response, NoteError> {
@@ -326,12 +391,7 @@ async fn linux_download(
     download(&app, ReleasePlatform::LinuxX64, method, &headers).await
 }
 
-fn attach_download_headers(
-    response: &mut Response,
-    filename: &str,
-    sha256: &str,
-    head: bool,
-) {
+fn attach_download_headers(response: &mut Response, filename: &str, sha256: &str, head: bool) {
     if response.status() != StatusCode::RANGE_NOT_SATISFIABLE {
         let response_headers = response.headers_mut();
         if let Ok(etag) = HeaderValue::from_str(&format!("\"{sha256}\"")) {
@@ -413,7 +473,12 @@ async fn stream_github_asset(
     if let Some(cr) = content_range {
         h.insert(header::CONTENT_RANGE, cr);
     }
-    attach_download_headers(&mut response, &gh.filename, &gh.sha256, method == Method::HEAD);
+    attach_download_headers(
+        &mut response,
+        &gh.filename,
+        &gh.sha256,
+        method == Method::HEAD,
+    );
     Ok(response)
 }
 
