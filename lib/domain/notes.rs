@@ -1072,11 +1072,28 @@ fn validate_report_receipt(receipt: &sqlx::any::AnyRow, project: &str, digest: &
     Ok(())
 }
 
+/// Ordinary annotation resources always belong to the dedicated app destination.
+/// The caller role comes only from the gateway, never the request JSON.
+pub const ANNOTATIONS_REPORTS_PROJECT: &str = "annotations";
+
+pub fn reports_destination(requested: Option<&str>, administrator: bool) -> R<String> {
+    let requested = requested.map(str::trim).filter(|p| !p.is_empty());
+    if !administrator && requested.is_some_and(|p| p != ANNOTATIONS_REPORTS_PROJECT) {
+        return Err(NoteError::new(
+            StatusCode::FORBIDDEN,
+            "reports_destination_forbidden",
+            "Annotation resources use the Annotations destination",
+        ));
+    }
+    Ok(requested.unwrap_or(ANNOTATIONS_REPORTS_PROJECT).to_string())
+}
+
 pub async fn register_report_reference(
     store: &Store,
     owner: &str,
     note_id: &str,
     input: RegisterReportReferenceInput,
+    administrator: bool,
 ) -> R<Value> {
     let exists = sqlx::query("SELECT 1 FROM notes WHERE note_id=$1 AND owner_id=$2")
         .bind(note_id)
@@ -1089,14 +1106,9 @@ pub async fn register_report_reference(
 
     let mode = input.mode.as_deref().unwrap_or("link").trim();
     if mode == "create" {
-        let project = input.project.as_deref().unwrap_or("").trim();
-        if project.is_empty() {
-            return Err(NoteError::invalid(
-                "invalid_project",
-                "project is required when mode is create",
-            ));
-        }
-        let item_payload = input.item.ok_or_else(|| {
+        let destination = reports_destination(input.project.as_deref(), administrator)?;
+        let project = destination.as_str();
+        let mut item_payload = input.item.ok_or_else(|| {
             NoteError::invalid("invalid_report_item", "item payload is required for create")
         })?;
         let requested_op_key = input
@@ -1118,6 +1130,14 @@ pub async fn register_report_reference(
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         };
+        // Preserve old receipt digests while enforcing the app-owned source.
+        let object = item_payload
+            .as_object_mut()
+            .ok_or_else(|| NoteError::invalid("invalid_report_item", "item must be an object"))?;
+        object.insert(
+            "source_app".to_string(),
+            Value::String("annotations".to_string()),
+        );
         let minted_idem_key = core::id();
         let now = core::now();
         let mut admission = store.db.begin().await?;
@@ -1214,7 +1234,13 @@ pub async fn register_report_reference(
         } else {
             store
                 .reports
-                .create_owned_item(owner, project, &server_idem_key, item_payload)
+                .create_owned_item_with_authority(
+                    owner,
+                    project,
+                    &server_idem_key,
+                    item_payload,
+                    administrator,
+                )
                 .await
         };
         let meta = match result {
