@@ -1,3 +1,9 @@
+## 2.3.2 — 2026-12-10
+
+- Resolve a dedicated Annotations destination for ordinary chart creators and enforce the gateway-verified administrator distinction at the Notes boundary.
+- Force the Annotations source identity, retain existing request digests/retry keys, and forward verified admin authority to Reports without trusting request-body roles.
+- Regress received-versus-approved training intake and old invalid stroke envelopes without changing immutable feedback or note-v1 schemas.
+
 ## [2.3.1] - 2026-12-09
 
 ### 🐛 Bug Fixes
