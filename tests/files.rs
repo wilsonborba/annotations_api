@@ -113,6 +113,8 @@ async fn reserve(
     bytes: &[u8],
     purpose: &str,
 ) -> Reply {
+    let temporary = purpose == "temporary_content_job";
+    let purpose = if temporary { "content_job" } else { purpose };
     call(
         router,
         "POST",
@@ -120,7 +122,7 @@ async fn reserve(
         Some(owner),
         &[("content-type", "application/json")],
         json!({"filename": filename, "content_type": content_type, "size": bytes.len(),
-               "checksum": sha(bytes), "purpose": purpose})
+               "checksum": sha(bytes), "purpose": purpose, "temporary": temporary})
         .to_string()
         .into_bytes(),
     )
@@ -472,6 +474,23 @@ async fn reserve_checks_fields_purpose_limits_and_identity() {
     body["content_type"] = json!("video/mp4");
     body["size"] = json!(FILE_LIMITS.content_job_bytes);
     assert_eq!(post(body, Some(A)).await.status, StatusCode::CREATED);
+    // The opt-in flag cannot turn an original attachment into an expiring input.
+    let mut temporary = good.clone();
+    temporary["temporary"] = json!(true);
+    assert_eq!(
+        post(temporary.clone(), Some(A)).await.json()["code"],
+        "invalid_temporary"
+    );
+    temporary["purpose"] = json!("content_job");
+    assert_eq!(
+        post(temporary.clone(), Some(A)).await.json()["temporary"],
+        true
+    );
+    temporary["temporary"] = json!("true");
+    assert_eq!(
+        post(temporary, Some(A)).await.json()["code"],
+        "invalid_temporary"
+    );
     // The answer never carries an FSM key or the owner.
     let r = post(good, Some(A)).await;
     let mut keys: Vec<String> = r.json().as_object().unwrap().keys().cloned().collect();
@@ -1318,4 +1337,95 @@ async fn selected_csv_content_job_preserves_utf8_filename_and_owner_boundary() {
     )
     .await;
     assert_eq!(other.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn abandoned_temporary_job_copy_expires_without_deleting_originals_or_live_refs() {
+    let (store, router) = setup().await;
+    let temp_bytes = b"Expired temporary owner note copy".to_vec();
+    let temp = reserve(
+        &router,
+        A,
+        "temporary.txt",
+        "text/plain",
+        &temp_bytes,
+        "temporary_content_job",
+    )
+    .await;
+    let temp_id = temp.json()["file_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        put(&router, A, &temp_id, "text/plain", temp_bytes)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let original_bytes = b"Original attachment remains".to_vec();
+    let original = reserve(
+        &router,
+        A,
+        "original.txt",
+        "text/plain",
+        &original_bytes,
+        "attachment",
+    )
+    .await;
+    let original_id = original.json()["file_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        put(&router, A, &original_id, "text/plain", original_bytes)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let active_bytes = b"Active temporary copy remains".to_vec();
+    let active = reserve(
+        &router,
+        A,
+        "active.txt",
+        "text/plain",
+        &active_bytes,
+        "temporary_content_job",
+    )
+    .await;
+    let active_id = active.json()["file_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        put(&router, A, &active_id, "text/plain", active_bytes)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    sqlx::query("UPDATE files SET updated_at=100")
+        .execute(&store.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO file_references(file_id,reference_kind,reference_id) VALUES($1,'content_job','active-owner-job')").bind(&active_id).execute(&store.db).await.unwrap();
+    let cleaned = files::cleanup(&store, 3701, &FILE_SETTINGS).await.unwrap();
+    assert_eq!(cleaned.deleted, 1);
+    assert_eq!(
+        call(
+            &router,
+            "GET",
+            &format!("/me/files/{temp_id}"),
+            Some(A),
+            &[],
+            vec![]
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    for id in [original_id, active_id] {
+        assert_eq!(
+            call(
+                &router,
+                "GET",
+                &format!("/me/files/{id}"),
+                Some(A),
+                &[],
+                vec![]
+            )
+            .await
+            .status,
+            StatusCode::OK
+        );
+    }
 }
