@@ -964,3 +964,127 @@ async fn manager_http_requires_creator_and_never_exposes_private_identity_public
         assert_eq!(response.status(), status);
     }
 }
+
+#[tokio::test]
+async fn bound_generation_rejects_old_reads_writes_and_a_replacement_between_read_and_cas() {
+    let store = fixture::store().await;
+    let old = populated(&store, "generation", 100).await;
+    let bound = store.rooms.clone().for_generation(old.expires_at);
+    assert_eq!(bound.get("generation", 101).await.unwrap().expires_at, 1000);
+    let replacement = rooms::create(
+        &store,
+        "generation",
+        Create {
+            schema_version: 1,
+            document: document(vec![]),
+        },
+        1000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bound.get("generation", 1001).await.unwrap_err().0.as_u16(),
+        410
+    );
+    // The old snapshot was read before replacement. Even a matching item/room
+    // revision cannot make its CAS cross the generation boundary.
+    let mut stale = old.clone();
+    stale.revision += 1;
+    assert_eq!(
+        bound
+            .compare_set(old.revision, &stale, 1001)
+            .await
+            .unwrap_err()
+            .0
+            .as_u16(),
+        410
+    );
+    let mut scoped = store.clone();
+    scoped.rooms = bound;
+    let error = rooms::add(
+        &scoped,
+        "generation",
+        ItemWrite {
+            expected_revision: 0,
+            item: text("stale", 0),
+        },
+        1001,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error,Failure::Error(e) if e.0.as_u16()==410));
+    let unchanged = store.rooms.get("generation", 1002).await.unwrap();
+    assert_eq!(unchanged.revision, 0);
+    assert_eq!(unchanged.document, replacement.document);
+}
+
+#[tokio::test]
+async fn http_generation_header_blocks_stale_polling_item_and_room_edits() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let store = fixture::store().await;
+    let active = fixture::create(&store, "generation_http", annotations_api::core::now()).await;
+    let router = annotations_api::presentation::router(annotations_api::domain::App {
+        store: store.clone(),
+    });
+    for (method, path, payload) in [
+        ("GET", "/instant/generation_http", json!({})),
+        (
+            "POST",
+            "/instant/generation_http/items",
+            json!({"expected_revision":0,"item":text("stale",0)}),
+        ),
+        (
+            "PATCH",
+            "/instant/generation_http",
+            json!({"expected_revision":0,"operation":{"op":"remove","id":"stale"}}),
+        ),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .header("x-room-expires-at", (active.expires_at - 900).to_string())
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 410);
+    }
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/instant/generation_http")
+                .header("x-room-expires-at", active.expires_at.to_string())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/instant/generation_http")
+                .header("x-room-expires-at", "invalid")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 422);
+    assert_eq!(
+        store
+            .rooms
+            .get("generation_http", annotations_api::core::now())
+            .await
+            .unwrap()
+            .revision,
+        0
+    );
+}
