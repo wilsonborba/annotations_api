@@ -328,14 +328,85 @@ async fn append_event_tx(
     Ok(())
 }
 
+async fn purge_inputs(
+    store: &Store,
+    owner: &str,
+    job_id: &str,
+    include_legacy: bool,
+) -> R<(usize, usize)> {
+    let rows = sqlx::query("SELECT f.file_id,f.purpose,f.temporary_input FROM content_job_files j JOIN files f ON f.file_id=j.file_id WHERE j.job_id=$1 AND f.owner_id=$2")
+        .bind(job_id).bind(owner).fetch_all(&store.db).await?;
+    let mut deleted = 0;
+    let mut protected = 0;
+    for row in rows {
+        let purpose: String = row.get("purpose");
+        let temporary: i64 = row.get("temporary_input");
+        if purpose != "content_job" {
+            if include_legacy {
+                protected += 1;
+            }
+            continue; // Original attachments/transcription resources are never inputs to purge.
+        }
+        if temporary == 0 && !include_legacy {
+            continue;
+        }
+        let id: String = row.get("file_id");
+        let refs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_references WHERE file_id=$1")
+            .bind(&id)
+            .fetch_one(&store.db)
+            .await?;
+        if refs != 0 {
+            protected += 1;
+            continue;
+        }
+        match files::release(store, owner, &id).await {
+            Ok(()) => deleted += 1,
+            Err(error) if error.code == "file_in_use" => protected += 1,
+            Err(error) if error.status == StatusCode::NOT_FOUND => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((deleted, protected))
+}
+
 async fn release_files(store: &Store, job_id: &str) -> R<()> {
+    let row = sqlx::query("SELECT owner_id,status FROM content_jobs WHERE job_id=$1")
+        .bind(job_id)
+        .fetch_optional(&store.db)
+        .await?
+        .ok_or_else(NoteError::not_found)?;
+    let status: String = row.get("status");
+    if !terminal(&status) {
+        return Ok(());
+    }
     sqlx::query(
         "DELETE FROM file_references WHERE reference_kind='content_job' AND reference_id=$1",
     )
     .bind(job_id)
     .execute(&store.db)
     .await?;
+    let owner: String = row.get("owner_id");
+    purge_inputs(store, &owner, job_id, false).await?;
     Ok(())
+}
+
+/// Explicit owner cleanup for legacy temporary Q&A copies, after the durable
+/// terminal result. The ledger and private draft remain, as do original assets.
+pub async fn cleanup_inputs(store: &Store, owner: &str, job_id: &str) -> R<Value> {
+    let job = get(store, owner, job_id).await?;
+    let status = job["status"].as_str().unwrap_or("");
+    if !terminal(status) {
+        return Err(NoteError::new(
+            StatusCode::CONFLICT,
+            "content_job_running",
+            "Inputs remain protected while the job is running",
+        ));
+    }
+    release_files(store, job_id).await?;
+    let (deleted, protected) = purge_inputs(store, owner, job_id, true).await?;
+    Ok(
+        json!({"job_id":job_id,"deleted_input_copies":deleted,"protected_originals_or_shared_inputs":protected,"draft_preserved":true,"original_assets_preserved":true}),
+    )
 }
 
 /// Only temporary copies created by this job are eligible for cleanup.

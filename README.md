@@ -143,3 +143,25 @@ the room response on reads, edits and file operations. A mismatch returns410
 without adopting or writing into a replacement generation. The guard is checked
 inside room reads and CAS retries; the timestamp is an operation precondition,
 not a new persisted document field. Explicit room creation omits the guard.
+
+
+Private note saves accept optional root `provenance`, outside every immutable
+Original/Typed document schema. Its `origin` and `last_content_edit` values are
+saved device records: `{ "at_ms": 1796119200000, "platform": "linux",
+"actor_id": "<authenticated-owner>" }`. Actor IDs must match the authenticated
+owner; names are never accepted from the request. A missing actor stays unknown.
+The gateway-authenticated profile supplies a display-name snapshot when available.
+
+Origin is accepted only on initial cloud creation and stays immutable. Legacy
+rows are never backfilled from upload time. Last content edit changes only when
+a representation's canonical content hash changes. Metadata-only or identical
+content uploads retain both records. An older writer changing content without
+recorded edit metadata clears the previous edit claim rather than misattributing
+it. History and note pointers commit inside the same revision CAS transaction;
+idempotency includes supplied provenance. Private summaries/readers expose this
+history; `created_at` and `updated_at` retain their existing meaning as cloud
+receipt/save times. A cloud copy is not proof that every device is synchronized.
+Migration028 adds a private cascading metadata table without changing documents,
+publications, schema defaults, or file references. Deploy this API before enabling
+clients that send the optional field; no client should silently discard local
+history when an older API refuses it.
