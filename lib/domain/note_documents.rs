@@ -39,7 +39,9 @@ impl Family {
     }
     /// Schema versions that this validator code knows.
     pub fn supports(self, version: i64) -> bool {
-        version == 1 || (self == Self::Original && version == 2)
+        version == 1
+            || (self == Self::Original && (2..=3).contains(&version))
+            || (self == Self::Typed && version == 2)
     }
 }
 
@@ -403,12 +405,17 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    fn supports_report_period(&self) -> bool {
+        (self.family == Family::Original && self.version >= 3)
+            || (self.family == Family::Typed && self.version >= 2)
+    }
+
     /// An item of `note-original` or `instant-room`.
     fn paper_item(&mut self, value: &Value, path: &str, area: Area) -> R<()> {
         let item = Obj::new(value, path)?;
         let kind = item.str("kind")?;
         if !ORIGINAL_KINDS.contains(&kind)
-            && !(self.family == Family::Original && self.version == 2 && kind == "table")
+            && !(self.family == Family::Original && self.version >= 2 && kind == "table")
         {
             return fail("unknown_kind", item.at("kind"));
         }
@@ -645,17 +652,44 @@ impl Ctx<'_> {
                         return fail("out_of_range", item.at("captured_at"));
                     }
                 } else {
-                    item.allow_with(
-                        base,
-                        &[
-                            "report_id",
-                            "project_slug",
-                            "report_slug",
-                            "dataset_id",
-                            "mode",
-                            "source",
-                        ],
-                    )?;
+                    let mut allowed = vec![
+                        "report_id",
+                        "project_slug",
+                        "report_slug",
+                        "dataset_id",
+                        "mode",
+                        "source",
+                    ];
+                    if self.supports_report_period() {
+                        allowed.extend(["period_field", "period_from", "period_to"]);
+                    }
+                    item.allow_with(base, &allowed)?;
+                    let keys = ["period_field", "period_from", "period_to"];
+                    if keys.iter().any(|k| item.opt(k).is_some()) {
+                        if tuple_fields != 3 {
+                            return fail("missing_field", item.at("dataset_id"));
+                        }
+                        let field = item.str("period_field")?;
+                        if !regex::Regex::new(r"^[A-Za-z_][A-Za-z0-9_.-]{0,79}$")
+                            .unwrap()
+                            .is_match(field)
+                        {
+                            return fail("invalid_reference", item.at("period_field"));
+                        }
+                        let from = item.str("period_from")?;
+                        let to = item.str("period_to")?;
+                        let date = |v: &str| {
+                            v.len() == 10
+                                && chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d")
+                                    .is_ok_and(|d| d.format("%Y-%m-%d").to_string() == v)
+                        };
+                        if !date(from) {
+                            return fail("invalid_type", item.at("period_from"));
+                        }
+                        if !date(to) || from > to {
+                            return fail("invalid_type", item.at("period_to"));
+                        }
+                    }
                 }
                 Ok(())
             }

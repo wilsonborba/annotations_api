@@ -1,0 +1,201 @@
+{
+  "name": "note-original",
+  "version": 3,
+  "fields": [
+    {
+      "path": "page",
+      "field_type": "object",
+      "required": true
+    },
+    {
+      "path": "page.width",
+      "field_type": "number",
+      "required": true
+    },
+    {
+      "path": "page.background",
+      "field_type": "object",
+      "required": true
+    },
+    {
+      "path": "page.background.kind",
+      "field_type": "string",
+      "required": true
+    },
+    {
+      "path": "items",
+      "field_type": "array",
+      "required": true
+    },
+    {
+      "path": "items[].id",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].kind",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].samples",
+      "field_type": "object",
+      "required": false
+    },
+    {
+      "path": "items[].samples.x",
+      "field_type": "array",
+      "required": false
+    },
+    {
+      "path": "items[].samples.x[]",
+      "field_type": "integer",
+      "required": false
+    },
+    {
+      "path": "items[].samples.y",
+      "field_type": "array",
+      "required": false
+    },
+    {
+      "path": "items[].samples.y[]",
+      "field_type": "integer",
+      "required": false
+    },
+    {
+      "path": "items[].samples.t",
+      "field_type": "array",
+      "required": false
+    },
+    {
+      "path": "items[].samples.t[]",
+      "field_type": "integer",
+      "required": false
+    },
+    {
+      "path": "items[].samples.pressure",
+      "field_type": "array",
+      "required": false
+    },
+    {
+      "path": "items[].samples.pressure[]",
+      "field_type": "integer",
+      "required": false
+    },
+    {
+      "path": "items[].samples.tilt",
+      "field_type": "array",
+      "required": false
+    },
+    {
+      "path": "items[].samples.tilt[]",
+      "field_type": "integer",
+      "required": false
+    },
+    {
+      "path": "items[].project_slug",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].report_slug",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].dataset_id",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].title",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].header",
+      "field_type": "boolean",
+      "required": false
+    },
+    {
+      "path": "items[].columns",
+      "field_type": "array",
+      "required": false
+    },
+    {
+      "path": "items[].columns[].name",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].columns[].type",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].rows",
+      "field_type": "array",
+      "required": false
+    },
+    {
+      "path": "items[].rows[].cells",
+      "field_type": "array",
+      "required": false
+    },
+    {
+      "path": "items[].rows[].cells[].type",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].rows[].cells[].spans",
+      "field_type": "array",
+      "required": false
+    },
+    {
+      "path": "items[].rows[].cells[].spans[].text",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].rows[].cells[].spans[].bold",
+      "field_type": "boolean",
+      "required": false
+    },
+    {
+      "path": "items[].rows[].cells[].spans[].italic",
+      "field_type": "boolean",
+      "required": false
+    },
+    {
+      "path": "items[].rows[].cells[].spans[].strikethrough",
+      "field_type": "boolean",
+      "required": false
+    },
+    {
+      "path": "items[].rows[].cells[].spans[].color",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].rows[].cells[].spans[].size",
+      "field_type": "number",
+      "required": false
+    },
+    {
+      "path": "items[].period_field",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].period_from",
+      "field_type": "string",
+      "required": false
+    },
+    {
+      "path": "items[].period_to",
+      "field_type": "string",
+      "required": false
+    }
+  ]
+}
