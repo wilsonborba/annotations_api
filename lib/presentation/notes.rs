@@ -27,6 +27,7 @@ pub const DISPLAY_NAME_HEADER: &str = "x-display-name";
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/me/notes", get(list).post(create))
+        .route("/me/reports/destination", get(reports_destination))
         .route(
             "/me/notes/{note_id}",
             get(detail).put(replace).patch(change).delete(remove),
@@ -335,15 +336,38 @@ async fn remove(
     }
 }
 
+fn reports_administrator(headers: &HeaderMap) -> bool {
+    headers
+        .get(super::admin::ACCESS_LEVEL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        == Some(super::admin::ADMIN_LEVEL)
+}
+
+async fn reports_destination(Owner(_owner): Owner, headers: HeaderMap) -> Json<Value> {
+    Json(
+        serde_json::json!({"project":"annotations", "name":"Annotations",
+        "can_choose_project":reports_administrator(&headers)}),
+    )
+}
+
 async fn register_report_ref(
     State(app): State<App>,
     Owner(owner): Owner,
     Path(note_id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), NoteError> {
     let input: RegisterReportReferenceInput = serde_json::from_slice(&body)
         .map_err(|_| NoteError::invalid("invalid_body", "Invalid JSON body"))?;
-    let saved = notes::register_report_reference(&app.store, &owner, &note_id, input).await?;
+    let saved = notes::register_report_reference(
+        &app.store,
+        &owner,
+        &note_id,
+        input,
+        reports_administrator(&headers),
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(saved)))
 }
 

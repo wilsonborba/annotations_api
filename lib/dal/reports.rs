@@ -40,6 +40,16 @@ pub trait ReportsClient: Send + Sync {
         idempotency_key: &'a str,
         payload: Value,
     ) -> BoxFuture<'a, Result<CreatedReportMetadata>>;
+    fn create_owned_item_with_authority<'a>(
+        &'a self,
+        owner: &'a str,
+        project: &'a str,
+        idempotency_key: &'a str,
+        payload: Value,
+        _administrator: bool,
+    ) -> BoxFuture<'a, Result<CreatedReportMetadata>> {
+        self.create_owned_item(owner, project, idempotency_key, payload)
+    }
     fn verify_owned_item<'a>(
         &'a self,
         owner: &'a str,
@@ -205,6 +215,16 @@ impl ReportsClient for HttpReports {
         idempotency_key: &'a str,
         payload: Value,
     ) -> BoxFuture<'a, Result<CreatedReportMetadata>> {
+        self.create_owned_item_with_authority(owner, project, idempotency_key, payload, false)
+    }
+    fn create_owned_item_with_authority<'a>(
+        &'a self,
+        owner: &'a str,
+        project: &'a str,
+        idempotency_key: &'a str,
+        payload: Value,
+        administrator: bool,
+    ) -> BoxFuture<'a, Result<CreatedReportMetadata>> {
         Box::pin(async move {
             let clean_project = project.trim();
             if clean_project.is_empty()
@@ -217,6 +237,10 @@ impl ReportsClient for HttpReports {
             }
             let url = format!("{}/me/projects/{}/items", self.base_url, clean_project);
             let mut req = self.http.post(url).header("x-uuid", owner);
+            // Only a role verified by Notes' gateway can elevate this LAN call.
+            if administrator {
+                req = req.header("x-access-level", "1");
+            }
             if !idempotency_key.trim().is_empty() {
                 req = req.header("idempotency-key", idempotency_key.trim());
             }
