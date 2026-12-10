@@ -8,6 +8,7 @@ pub mod links;
 pub mod models;
 pub mod names;
 pub mod note_documents;
+pub mod note_provenance;
 pub mod note_saves;
 pub mod notes;
 pub mod paddle_ocr;

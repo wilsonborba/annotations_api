@@ -296,6 +296,7 @@ fn metadata(value: &Value) -> R<Metadata> {
         title,
         tags,
         project_ids: None,
+        provenance: None,
     })
 }
 
@@ -353,7 +354,7 @@ impl View {
     }
 }
 
-pub(crate) const NOTE_COLUMNS: &str = "n.note_id,n.client_note_id,n.main_representation,n.revision,n.created_at,n.updated_at,COALESCE(t.title,'') AS title";
+pub(crate) const NOTE_COLUMNS: &str = "n.note_id,n.client_note_id,n.main_representation,n.revision,n.created_at,n.updated_at,COALESCE(t.title,'') AS title,p.origin AS provenance_origin,p.last_content_edit AS provenance_edit";
 
 /// The summary of one note row of the owner: metadata, current revisions and
 /// whether a publication exists. No document content.
@@ -393,6 +394,7 @@ pub(crate) async fn summary(store: &Store, owner: &str, row: &sqlx::any::AnyRow)
         "study_source": study_source,
         "created_at": row.get::<i64, _>("created_at"),
         "updated_at": row.get::<i64, _>("updated_at"),
+        "provenance": super::note_provenance::read_row(row),
     }))
 }
 
@@ -419,7 +421,7 @@ async fn study_source_json(store: &Store, note_id: &str) -> R<Value> {
 }
 
 async fn note_row(store: &Store, owner: &str, note_id: &str) -> R<sqlx::any::AnyRow> {
-    sqlx::query(&format!("SELECT {NOTE_COLUMNS} FROM notes n LEFT JOIN note_titles t ON t.note_id=n.note_id WHERE n.note_id=$1 AND n.owner_id=$2"))
+    sqlx::query(&format!("SELECT {NOTE_COLUMNS} FROM notes n LEFT JOIN note_titles t ON t.note_id=n.note_id LEFT JOIN note_provenance p ON p.note_id=n.note_id WHERE n.note_id=$1 AND n.owner_id=$2"))
         .bind(note_id)
         .bind(owner)
         .fetch_optional(&store.db)
@@ -557,7 +559,7 @@ pub async fn list(store: &Store, owner: &str, query: &ListQuery) -> R<Value> {
         .map(names::normalize)
         .unwrap_or_default();
     let rows = sqlx::query(&format!(
-        "SELECT {NOTE_COLUMNS} FROM notes n LEFT JOIN note_titles t ON t.note_id=n.note_id \
+        "SELECT {NOTE_COLUMNS} FROM notes n LEFT JOIN note_titles t ON t.note_id=n.note_id LEFT JOIN note_provenance p ON p.note_id=n.note_id \
          WHERE n.owner_id=$1 \
          AND ($2='' OR lower(COALESCE(t.title,'')) LIKE $2 ESCAPE '\\') \
          AND ($3='' OR EXISTS(SELECT 1 FROM project_notes p WHERE p.note_id=n.note_id AND p.owner_id=n.owner_id AND p.project_id=$3)) \
@@ -675,6 +677,7 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<Created> {
             "representations",
             "project_ids",
             "study_source_note_id",
+            "provenance",
         ],
         "",
     )?;
@@ -724,6 +727,11 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<Created> {
         None => Metadata::default(),
         Some(v) => metadata(v)?,
     };
+    meta.provenance = body.get("provenance").cloned();
+    if let Some(value) = &meta.provenance {
+        super::note_provenance::validate(value, owner)
+            .map_err(|code| NoteError::invalid(code, "Invalid recorded note history"))?;
+    }
     if let Some(list) = body.get("project_ids") {
         let list = list.as_array().ok_or_else(|| wrong_type("project_ids"))?;
         let mut ids: Vec<String> = vec![];
@@ -869,6 +877,7 @@ pub async fn replace(
             "schema_version",
             "document",
             "transcription_run_id",
+            "provenance",
         ],
         "",
     )?;
@@ -908,7 +917,10 @@ pub async fn replace(
             content: Content::Document(document.clone()),
             source_revision_id,
         }],
-        metadata: None,
+        metadata: body.get("provenance").cloned().map(|value| Metadata {
+            provenance: Some(value),
+            ..Metadata::default()
+        }),
     };
     let result = note_saves::save(store, &request).await?;
     Ok((save_body(&result), result.revision))
@@ -932,7 +944,11 @@ pub async fn patch(
             "Replace the typed representation with PUT",
         ));
     }
-    allow(&body, &["original", "metadata", "schema_version"], "")?;
+    allow(
+        &body,
+        &["original", "metadata", "schema_version", "provenance"],
+        "",
+    )?;
     let representations = match body.get("original") {
         None => vec![],
         Some(op) => vec![RepresentationInput {
@@ -942,10 +958,13 @@ pub async fn patch(
             source_revision_id: None,
         }],
     };
-    let meta = match body.get("metadata") {
+    let mut meta = match body.get("metadata") {
         None => None,
         Some(v) => Some(metadata(v)?),
     };
+    if let Some(value) = body.get("provenance") {
+        meta.get_or_insert_with(Metadata::default).provenance = Some(value.clone());
+    }
     let request = SaveRequest {
         owner_id: owner.to_string(),
         operation_key: update_key(idempotency_key)?,
