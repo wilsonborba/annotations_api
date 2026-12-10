@@ -1,3 +1,7 @@
+## 2.6.0
+
+- Correct temporary Cortex SSE acceptance, durable execution recovery, cancellation and owner/app-scoped cleanup for explicit note questions. Save private drafts through immutable content-addressed Couch writes and clear terminal prompt text.
+
 ## 2.5.1 — 2026-12-10
 
 - Add opt-in immutable training-feedback v2 reviewed recognition language and independent translation metadata. Preserve v1 defaults, original run/model/source provenance, immutable retry intent, and received-versus-approved training gates.
