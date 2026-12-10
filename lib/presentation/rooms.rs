@@ -10,6 +10,7 @@ use axum::{
 use serde_json::Value;
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/me/instant/{code}/manager", get(manager))
         .route("/instant/{code}", get(read).put(create).patch(patch_room))
         .route("/instant/{code}/items", post(add))
         .route(
@@ -44,12 +45,23 @@ impl axum::response::IntoResponse for rooms::Failure {
 pub async fn create(
     State(app): State<App>,
     Path(code): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<rooms::Create>,
 ) -> Result<Json<Value>> {
     Ok(Json(
-        rooms::create(&app.store, &code, input, now())
-            .await?
-            .public(),
+        rooms::create_managed(
+            &app.store,
+            &code,
+            input,
+            now(),
+            headers
+                .get("x-uuid")
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned),
+        )
+        .await?
+        .public(),
     ))
 }
 pub async fn add(
@@ -214,4 +226,23 @@ pub async fn download(
         .headers_mut()
         .insert("x-content-type-options", "nosniff".parse().unwrap());
     Ok(response)
+}
+
+/// Gateway identity only. Legacy anonymous rooms cannot be claimed by knowing a code.
+pub async fn manager(
+    State(app): State<App>,
+    Path(code): Path<String>,
+    super::notes::Owner(owner): super::notes::Owner,
+) -> Result<Json<Value>> {
+    let room = app.store.rooms.get(&code, now()).await?;
+    if room.manager_id.as_deref() != Some(&owner) {
+        return Err(crate::core::Error(
+            axum::http::StatusCode::FORBIDDEN,
+            "room_manager_required: Only the authenticated room creator can view visitor history"
+                .into(),
+        ));
+    }
+    Ok(Json(
+        serde_json::json!({"code":room.code,"created_at":room.created_at,"expires_at":room.expires_at}),
+    ))
 }

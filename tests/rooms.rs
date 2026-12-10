@@ -881,3 +881,86 @@ async fn slow_upload_stops_at_expiry_and_keeps_cleanup_ownership() {
         1
     );
 }
+
+#[tokio::test]
+async fn manager_identity_is_private_and_replacement_does_not_inherit_it() {
+    let store = fixture::store().await;
+    let input = || Create {
+        schema_version: 1,
+        document: document(vec![]),
+    };
+    let first = rooms::create_managed(&store, "owner_room", input(), 100, Some("owner-a".into()))
+        .await
+        .unwrap();
+    assert_eq!(first.manager_id.as_deref(), Some("owner-a"));
+    assert!(first.public().get("manager_id").is_none());
+    assert_eq!(
+        rooms::create_managed(&store, "owner_room", input(), 101, Some("owner-b".into()))
+            .await
+            .unwrap_err()
+            .0
+            .as_u16(),
+        409
+    );
+    assert_eq!(
+        store
+            .rooms
+            .get("owner_room", 102)
+            .await
+            .unwrap()
+            .manager_id
+            .as_deref(),
+        Some("owner-a")
+    );
+    let second = rooms::create_managed(&store, "owner_room", input(), 1000, Some("owner-b".into()))
+        .await
+        .unwrap();
+    assert_eq!(second.manager_id.as_deref(), Some("owner-b"));
+    assert_eq!(second.created_at, 1000);
+    let anonymous = rooms::create(&store, "anonymous_room", input(), 100)
+        .await
+        .unwrap();
+    assert!(anonymous.manager_id.is_none());
+}
+
+#[tokio::test]
+async fn manager_http_requires_creator_and_never_exposes_private_identity_publicly() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+    let store = fixture::store().await;
+    let router = annotations_api::presentation::router(annotations_api::domain::App { store });
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/instant/managed")
+                .header("content-type", "application/json")
+                .header("x-uuid", "owner-a")
+                .body(Body::from(
+                    json!({"schema_version":1,"document":document(vec![])}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 100000).await.unwrap()).unwrap();
+    assert!(body.get("manager_id").is_none());
+    for (identity, status) in [(None, 401), (Some("owner-b"), 403), (Some("owner-a"), 200)] {
+        let mut request = Request::builder().uri("/me/instant/managed/manager");
+        if let Some(identity) = identity {
+            request = request.header("x-uuid", identity);
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+}
