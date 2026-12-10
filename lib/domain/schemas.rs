@@ -85,20 +85,35 @@ pub async fn draft(store: &Store, input: Draft) -> Result<Value> {
     Ok(serde_json::json!({"name":input.name,"version":input.version,"status":"draft"}))
 }
 pub async fn publish(store: &Store, name: &str, version: i64) -> Result<Value> {
+    publish_with_default(store, name, version, true).await
+}
+pub async fn publish_with_default(
+    store: &Store,
+    name: &str,
+    version: i64,
+    make_default: bool,
+) -> Result<Value> {
+    if name == "note-original" && version == 2 && make_default {
+        return Err(Error::bad(
+            "note-original v2 is opt-in; publish with make_default=false",
+        ));
+    }
     let mut tx = store.db.begin().await?;
     let r=sqlx::query("UPDATE schema_versions SET status='published' WHERE name=$1 AND version=$2 AND status='draft'").bind(name).bind(version).execute(&mut *tx).await?;
     if r.rows_affected() != 1 {
         return Err(Error::conflict("Only an existing draft can be published"));
     }
-    sqlx::query("UPDATE schema_versions SET is_default=0 WHERE name=$1")
-        .bind(name)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE schema_versions SET is_default=1 WHERE name=$1 AND version=$2")
-        .bind(name)
-        .bind(version)
-        .execute(&mut *tx)
-        .await?;
+    if make_default {
+        sqlx::query("UPDATE schema_versions SET is_default=0 WHERE name=$1")
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE schema_versions SET is_default=1 WHERE name=$1 AND version=$2")
+            .bind(name)
+            .bind(version)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     store.cache.invalidate().await;
     Ok(serde_json::json!({"name":name,"version":version,"status":"published"}))
