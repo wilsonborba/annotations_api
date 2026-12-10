@@ -1,3 +1,9 @@
+## 2.4.2 — 2026-12-10
+
+- Accept an optional x-room-expires-at transport guard for Instant reads, edits and file operations. Bind the request store to that generation inside every read and CAS retry, including a replacement between read and atomic commit.
+- Return room_expired for stale generations so a device clock behind the server cannot insert an old draft into a replacement room. Requests without the header retain compatibility; persisted room and document schemas are unchanged.
+- Validate stale polling, item/room edits, malformed headers and the replacement/CAS race alongside the existing lifecycle and ownership regressions.
+
 ## 2.4.1 — 2026-12-10
 
 - Bind an Instant room generation to its optional authenticated creator, keeping manager identity out of public room payloads. Add an owner-checked manager metadata route for existing visitor telemetry reads.
