@@ -1271,3 +1271,51 @@ async fn upload_stages_in_the_configured_folder_and_leaves_it_empty() {
         assert_eq!(entries(staging.path()), 0, "nothing stays after the upload");
     }
 }
+
+#[tokio::test]
+async fn selected_csv_content_job_preserves_utf8_filename_and_owner_boundary() {
+    let (_store, router) = setup().await;
+    let csv = "marker,value\nCélula,42\nไทย,17\n".as_bytes();
+    let reserved = reserve(
+        &router,
+        A,
+        "Chosen resource.csv",
+        "text/csv",
+        csv,
+        "content_job",
+    )
+    .await;
+    assert_eq!(reserved.status, StatusCode::CREATED, "{}", reserved.json());
+    let id = reserved.json()["file_id"].as_str().unwrap().to_string();
+    let uploaded = call(
+        &router,
+        "PUT",
+        &format!("/me/files/{id}/content"),
+        Some(A),
+        &[("content-type", "text/csv")],
+        csv.to_vec(),
+    )
+    .await;
+    assert_eq!(uploaded.status, StatusCode::OK, "{}", uploaded.json());
+    let mine = call(
+        &router,
+        "GET",
+        &format!("/me/files/{id}/content"),
+        Some(A),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(mine.status, StatusCode::OK);
+    assert_eq!(mine.bytes, csv);
+    let other = call(
+        &router,
+        "GET",
+        &format!("/me/files/{id}/content"),
+        Some(B),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::NOT_FOUND);
+}
