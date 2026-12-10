@@ -39,7 +39,7 @@ impl Family {
     }
     /// Schema versions that this validator code knows.
     pub fn supports(self, version: i64) -> bool {
-        version == 1
+        version == 1 || (self == Self::Original && version == 2)
     }
 }
 
@@ -287,6 +287,7 @@ pub fn check_document(
     }
     let mut ctx = Ctx {
         family,
+        version,
         limits,
         ids: HashMap::new(),
         files: vec![],
@@ -365,6 +366,7 @@ impl Area {
 type Group = (String, String, Vec<(String, String)>);
 struct Ctx<'a> {
     family: Family,
+    version: i64,
     limits: &'a NoteLimits,
     ids: HashMap<String, String>,
     files: Vec<FileRef>,
@@ -405,7 +407,9 @@ impl Ctx<'_> {
     fn paper_item(&mut self, value: &Value, path: &str, area: Area) -> R<()> {
         let item = Obj::new(value, path)?;
         let kind = item.str("kind")?;
-        if !ORIGINAL_KINDS.contains(&kind) {
+        if !ORIGINAL_KINDS.contains(&kind)
+            && !(self.family == Family::Original && self.version == 2 && kind == "table")
+        {
             return fail("unknown_kind", item.at("kind"));
         }
         if self.family == Family::Instant && !INSTANT_KINDS.contains(&kind) {
@@ -464,7 +468,82 @@ impl Ctx<'_> {
             item.allow_with(&GEOMETRY, &["file_id"])?;
             return self.file(&item, "file_id");
         }
+        if kind == "table" {
+            return self.paper_table(&item, &GEOMETRY);
+        }
         self.card(&item, kind, &GEOMETRY)
+    }
+
+    fn paper_table(&self, item: &Obj, base: &[&str]) -> R<()> {
+        item.allow_with(base, &["title", "header", "columns", "rows"])?;
+        opt_text(item, "title")?;
+        item.bool("header")?;
+        let columns = item.arr("columns")?;
+        if columns.is_empty() || columns.len() > 52 {
+            return fail("invalid_count", item.at("columns"));
+        }
+        let mut names = HashSet::new();
+        for (i, column) in columns.iter().enumerate() {
+            let c = Obj::new(column, &format!("{}[{i}]", item.at("columns")))?;
+            c.allow(&["name", "type"])?;
+            let name = c.str("name")?;
+            plain_text(name, c.at("name"))?;
+            if name.trim().is_empty() || !names.insert(name.trim()) {
+                return fail("invalid_text", c.at("name"));
+            }
+            c.variant("type", &["text", "number", "date", "percentage"])?;
+        }
+        let rows = item.arr("rows")?;
+        if rows.is_empty() || rows.len() > 1000 {
+            return fail("invalid_count", item.at("rows"));
+        }
+        for (r, row) in rows.iter().enumerate() {
+            let row = Obj::new(row, &format!("{}[{r}]", item.at("rows")))?;
+            row.allow(&["cells"])?;
+            let cells = row.arr("cells")?;
+            if cells.len() != columns.len() {
+                return fail("invalid_count", row.at("cells"));
+            }
+            for (c, cell) in cells.iter().enumerate() {
+                let cell = Obj::new(cell, &format!("{}[{c}]", row.at("cells")))?;
+                cell.allow(&["type", "spans"])?;
+                let kind = cell.variant("type", &["text", "number", "date", "percentage"])?;
+                spans(&cell, "spans")?;
+                if cell.arr("spans")?.len() != 1 {
+                    return fail("invalid_count", cell.at("spans"));
+                }
+                let text: String = cell
+                    .arr("spans")?
+                    .iter()
+                    .filter_map(|s| s.get("text").and_then(Value::as_str))
+                    .collect();
+                let text = text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                match kind {
+                    "number" | "percentage" => {
+                        let raw = if kind == "percentage" {
+                            text.strip_suffix('%').unwrap_or(text)
+                        } else {
+                            text
+                        };
+                        if !raw.trim().parse::<f64>().is_ok_and(f64::is_finite) {
+                            return fail("invalid_type", cell.at("spans"));
+                        }
+                    }
+                    "date" => {
+                        if text.len() != 10
+                            || chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_err()
+                        {
+                            return fail("invalid_type", cell.at("spans"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Cards shared by every family. `base` lists the keys of the container.
