@@ -921,3 +921,119 @@ async fn v2_upgrade_rejects_unmodified_old_client_save_and_patch_without_losing_
         1
     );
 }
+
+#[tokio::test]
+async fn v3_upgrade_rejects_older_saves_and_preserves_mixed_filtered_report_and_table() {
+    let store = store().await;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/document_schema/families/note-original.v3.json");
+    let draft: schemas::Draft =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    schemas::draft(&store, draft).await.unwrap();
+    schemas::publish_with_default(&store, "note-original", 3, false)
+        .await
+        .unwrap();
+    // A new client can still create and update a legacy-v1 note.
+    let note = note_saves::save(&store, &create("table-create", "table-client"))
+        .await
+        .unwrap();
+    let legacy = note_saves::save(
+        &store,
+        &update("legacy-edit", &note.note_id, note.revision, original(48)),
+    )
+    .await
+    .unwrap();
+    let mut document = original(48);
+    document["items"].as_array_mut().unwrap().push(json!({"id":"table1","kind":"table","x":0,"y":600,"width":800,"height":72,"header":true,"columns":[{"name":"Rate","type":"percentage"}],"rows":[{"cells":[{"type":"percentage","spans":[{"text":"25%","bold":true}]}]}]}));
+    document["items"].as_array_mut().unwrap().push(json!({"id":"filtered","kind":"reports_embed","x":0,"y":800,"width":480,"height":320,"report_id":"sales","project_slug":"work","report_slug":"sales","dataset_id":"daily","mode":"live","source":"link","period_field":"day","period_from":"2026-01-01","period_to":"2026-01-31"}));
+    let mut upgrade = update(
+        "table-upgrade",
+        &note.note_id,
+        legacy.revision,
+        document.clone(),
+    );
+    upgrade.representations[0].schema_version = Some(3);
+    let saved = note_saves::save(&store, &upgrade).await.unwrap();
+    assert!(matches!(
+        note_saves::save(
+            &store,
+            &update("stale-old", &note.note_id, legacy.revision, original(48))
+        )
+        .await,
+        Err(SaveError::Conflict { .. })
+    ));
+    for (key, version) in [
+        ("old-missing-version", None),
+        ("old-explicit-v1", Some(1)),
+        ("old-explicit-v2", Some(2)),
+    ] {
+        let mut old = update(key, &note.note_id, saved.revision, original(48));
+        old.representations[0].schema_version = version;
+        assert!(matches!(
+            note_saves::save(&store, &old).await,
+            Err(SaveError::InvalidRequest("schema_version_downgrade"))
+        ));
+    }
+    let mut old_patch = update("old-patch", &note.note_id, saved.revision, document.clone());
+    old_patch.representations[0].content =
+        Content::Operation(json!({"kind":"remove","id":"table1"}));
+    assert!(matches!(
+        note_saves::save(&store, &old_patch).await,
+        Err(SaveError::InvalidRequest("schema_version_downgrade"))
+    ));
+    let mut opaque_roundtrip = update(
+        "opaque-v2-roundtrip",
+        &note.note_id,
+        saved.revision,
+        document,
+    );
+    opaque_roundtrip.representations[0].schema_version = Some(3);
+    let restored = note_saves::save(&store, &opaque_roundtrip).await.unwrap();
+    assert_eq!(restored.revision, saved.revision + 1);
+    assert_eq!(
+        schemas::published_fields(&store, "note-original", None)
+            .await
+            .unwrap()
+            .0,
+        1
+    );
+}
+
+#[tokio::test]
+async fn typed_v2_filter_rejects_downgrade_and_keeps_v1_default() {
+    let store = store().await;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/document_schema/families/note-typed.v2.json");
+    let draft: schemas::Draft =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    schemas::draft(&store, draft).await.unwrap();
+    schemas::publish_with_default(&store, "note-typed", 2, false)
+        .await
+        .unwrap();
+    let document = json!({"blocks":[{"id":"filtered","kind":"reports_embed","report_id":"sales","project_slug":"work","report_slug":"sales","dataset_id":"daily","mode":"live","source":"link","period_field":"day","period_from":"2026-01-01","period_to":"2026-01-31"}]});
+    let mut request = create("typed-filter-create", "typed-client");
+    request.target = Target::Create {
+        client_note_id: "typed-client".into(),
+        main_representation: Representation::Typed,
+    };
+    request.representations[0].representation = Representation::Typed;
+    request.representations[0].schema_version = Some(2);
+    request.representations[0].content = Content::Document(document.clone());
+    let saved = note_saves::save(&store, &request).await.unwrap();
+    for (key, version) in [("typed-implicit", None), ("typed-v1", Some(1))] {
+        let mut old = update(key, &saved.note_id, saved.revision, json!({"blocks":[]}));
+        old.representations[0].representation = Representation::Typed;
+        old.representations[0].schema_version = version;
+        assert!(matches!(
+            note_saves::save(&store, &old).await,
+            Err(SaveError::InvalidRequest("schema_version_downgrade"))
+        ));
+    }
+    assert_eq!(
+        schemas::published_fields(&store, "note-typed", None)
+            .await
+            .unwrap()
+            .0,
+        1
+    );
+}
