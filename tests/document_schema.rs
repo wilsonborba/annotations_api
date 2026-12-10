@@ -170,7 +170,7 @@ async fn families_are_published_through_the_admin_routes() {
         );
     }
     // A registry entry alone does not teach the server a new version.
-    let draft = json!({"name":"note-original","version":2,"fields":[{"path":"items","field_type":"array","required":true}]});
+    let draft = json!({"name":"note-original","version":3,"fields":[{"path":"items","field_type":"array","required":true}]});
     let (status, _) = call(&router, "POST", "/admin/schemas", Some(&draft)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     // The MVP article validator does not accept note documents.
@@ -418,4 +418,81 @@ fn realistic_notes_fit_the_limits() {
     let long_doc = json!({"page":{"width":1000,"background":{"kind":"blank"}},"items":[long]});
     let ok = note_documents::check_document(Family::Original, 1, &long_doc, &NOTE_LIMITS);
     assert!(ok.is_ok(), "{ok:?}");
+}
+
+#[tokio::test]
+async fn original_v2_is_opt_in_and_validates_styled_typed_cells() {
+    let store = published().await;
+    let draft: schemas::Draft = serde_json::from_str(
+        &std::fs::read_to_string(dir("families").join("note-original.v2.json")).unwrap(),
+    )
+    .unwrap();
+    schemas::draft(&store, draft).await.unwrap();
+    assert!(schemas::publish(&store, "note-original", 2).await.is_err());
+    schemas::publish_with_default(&store, "note-original", 2, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        schemas::published_fields(&store, "note-original", None)
+            .await
+            .unwrap()
+            .0,
+        1
+    );
+    let document = json!({"page":{"width":1000,"background":{"kind":"blank"}},"items":[{
+        "id":"table1","kind":"table","x":0,"y":0,"width":800,"height":72,"header":true,
+        "columns":[{"name":"Rate","type":"percentage"},{"name":"Date","type":"date"}],
+        "rows":[{"cells":[{"type":"percentage","spans":[{"text":"25%","bold":true,"color":"#FF0000FF"}]},{"type":"date","spans":[{"text":"2026-12-10","italic":true}]}]}]
+    }]});
+    assert!(
+        note_documents::validate_document_files(
+            &store,
+            "note-original",
+            Some(2),
+            FileScope::Owner(OWNER),
+            &document,
+            &NOTE_LIMITS
+        )
+        .await
+        .is_ok()
+    );
+    assert_eq!(
+        note_documents::check_document(Family::Original, 1, &document, &NOTE_LIMITS)
+            .unwrap_err()
+            .code,
+        "unknown_kind"
+    );
+    assert_eq!(
+        note_documents::check_document(Family::Instant, 2, &document, &NOTE_LIMITS)
+            .unwrap_err()
+            .code,
+        "unsupported_schema_version"
+    );
+    let mut invalid = document.clone();
+    invalid["items"][0]["rows"][0]["cells"][1]["spans"][0]["text"] = json!("2026-02-30");
+    assert_eq!(
+        note_documents::check_document(Family::Original, 2, &invalid, &NOTE_LIMITS)
+            .unwrap_err()
+            .code,
+        "invalid_type"
+    );
+    let mut invalid = document.clone();
+    invalid["items"][0]["rows"][0]["cells"][0]["spans"][0]["text"] = json!("NaN");
+    assert_eq!(
+        note_documents::check_document(Family::Original, 2, &invalid, &NOTE_LIMITS)
+            .unwrap_err()
+            .code,
+        "invalid_type"
+    );
+    let mut invalid = document.clone();
+    invalid["items"][0]["rows"][0]["cells"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert_eq!(
+        note_documents::check_document(Family::Original, 2, &invalid, &NOTE_LIMITS)
+            .unwrap_err()
+            .code,
+        "invalid_count"
+    );
 }

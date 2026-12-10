@@ -231,6 +231,9 @@ impl From<SaveError> for Error {
                 "main_representation_missing" => "A new note needs its main representation",
                 "missing_base" => "An operation needs a saved current revision",
                 "source_on_original" => "Only a typed revision has a transcription source",
+                "schema_version_downgrade" => {
+                    "This document needs a client that explicitly supports its current schema version"
+                }
                 "schema_version_mismatch" => {
                     "An operation keeps the schema version of the current revision"
                 }
@@ -1152,6 +1155,16 @@ async fn prepare(
     let mut items = vec![];
     for input in &request.representations {
         let family = input.representation.family();
+        if let Target::Update { note_id, .. } = &request.target {
+            let current_version: Option<i64> = sqlx::query_scalar(
+                "SELECT r.schema_version FROM note_current_revisions c JOIN note_revisions r ON r.revision_id=c.revision_id WHERE c.note_id=$1 AND c.representation=$2",
+            ).bind(note_id).bind(input.representation.as_str()).fetch_optional(&store.db).await?;
+            if current_version.is_some_and(|v| {
+                v > 1 && input.schema_version.is_none_or(|requested| requested < v)
+            }) {
+                return Err(SaveError::InvalidRequest("schema_version_downgrade"));
+            }
+        }
         let (document, version) = match &input.content {
             Content::Document(document) => (document.clone(), input.schema_version),
             Content::Operation(operation) => {

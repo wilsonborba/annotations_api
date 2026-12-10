@@ -1,7 +1,7 @@
 {
   "description": "Schema version without validator code",
   "family": "note-original",
-  "schema_version": 2,
+  "schema_version": 3,
   "files": [
     "file-image-1",
     "file-doc-1",
