@@ -27,7 +27,12 @@ pub fn routes() -> Router<App> {
         )
         .route("/instant/{code}/files/{id}", get(download))
 }
-pub async fn read(State(app): State<App>, Path(code): Path<String>) -> Result<Json<Value>> {
+pub async fn read(
+    State(app): State<App>,
+    Path(code): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Value>> {
+    let app = bind_generation(app, &headers)?;
     Ok(Json(app.store.rooms.get(&code, now()).await?.public()))
 }
 impl axum::response::IntoResponse for rooms::Failure {
@@ -67,8 +72,10 @@ pub async fn create(
 pub async fn add(
     State(app): State<App>,
     Path(code): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<rooms::ItemWrite>,
 ) -> rooms::EditResult<Json<Value>> {
+    let app = bind_generation(app, &headers)?;
     Ok(Json(
         rooms::add(&app.store, &code, input, now()).await?.public(),
     ))
@@ -76,8 +83,10 @@ pub async fn add(
 pub async fn replace(
     State(app): State<App>,
     Path((code, id)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<rooms::ItemWrite>,
 ) -> rooms::EditResult<Json<Value>> {
+    let app = bind_generation(app, &headers)?;
     Ok(Json(
         rooms::replace(&app.store, &code, &id, input, now())
             .await?
@@ -87,8 +96,10 @@ pub async fn replace(
 pub async fn patch_item(
     State(app): State<App>,
     Path((code, id)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<rooms::ItemPatch>,
 ) -> rooms::EditResult<Json<Value>> {
+    let app = bind_generation(app, &headers)?;
     Ok(Json(
         rooms::patch_item(&app.store, &code, &id, input, now())
             .await?
@@ -98,8 +109,10 @@ pub async fn patch_item(
 pub async fn patch_room(
     State(app): State<App>,
     Path(code): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<rooms::RoomPatch>,
 ) -> rooms::EditResult<Json<Value>> {
+    let app = bind_generation(app, &headers)?;
     Ok(Json(
         rooms::patch_room(&app.store, &code, input, now())
             .await?
@@ -111,6 +124,7 @@ pub async fn remove(
     Path((code, id)): Path<(String, String)>,
     headers: axum::http::HeaderMap,
 ) -> rooms::EditResult<Json<Value>> {
+    let app = bind_generation(app, &headers)?;
     let revision = super::notes::if_match(&headers).map_err(|e| {
         rooms::Failure::Error(crate::core::Error(
             e.status,
@@ -143,6 +157,7 @@ pub async fn reserve(
     headers: axum::http::HeaderMap,
     Json(input): Json<crate::domain::transfers::Metadata>,
 ) -> Result<Json<Value>> {
+    let app = bind_generation(app, &headers)?;
     let ip = uploader_ip(peer, &headers);
     let key = super::notes::idempotency_key(&headers);
     let record = crate::domain::transfers::begin(&app.store, &code, &ip, input, key, now()).await?;
@@ -155,6 +170,7 @@ pub async fn upload(
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
 ) -> Result<Json<Value>> {
+    let app = bind_generation(app, &headers)?;
     let ip = uploader_ip(peer, &headers);
     let record = crate::domain::transfers::upload(
         &app.store,
@@ -171,7 +187,9 @@ pub async fn upload(
 pub async fn download(
     State(app): State<App>,
     Path((code, id)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response> {
+    let app = bind_generation(app, &headers)?;
     let record = crate::domain::transfers::download(&app.store, &code, &id, now()).await?;
     let body = app
         .store
@@ -245,4 +263,22 @@ pub async fn manager(
     Ok(Json(
         serde_json::json!({"code":room.code,"created_at":room.created_at,"expires_at":room.expires_at}),
     ))
+}
+
+/// Optional transport guard for new clients; persisted room/document schemas stay unchanged.
+fn bind_generation(mut app: App, headers: &axum::http::HeaderMap) -> Result<App> {
+    if let Some(value) = headers.get("x-room-expires-at") {
+        let expiry = value
+            .to_str()
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| *v > 0)
+            .ok_or_else(|| {
+                crate::core::Error::bad(
+                    "invalid_room_generation: Expected a positive expiry timestamp",
+                )
+            })?;
+        app.store.rooms = app.store.rooms.for_generation(expiry);
+    }
+    Ok(app)
 }
