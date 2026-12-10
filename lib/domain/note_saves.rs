@@ -106,6 +106,8 @@ pub struct Metadata {
     pub tags: Option<Vec<String>>,
     /// Projects of the caller that a new note joins. Create only.
     pub project_ids: Option<Vec<String>>,
+    /// Validated device-recorded history; actor names are server-derived.
+    pub provenance: Option<Value>,
 }
 /// One save. `owner_id` comes from the gateway identity, never from the body.
 /// `operation_key` is the Idempotency-Key header value.
@@ -578,6 +580,14 @@ impl Pending {
                 1
             }
         };
+        let creating = matches!(&self.target, Target::Create { .. });
+        let mut content_changed = creating;
+        for item in &self.items {
+            let previous = sqlx::query("SELECT r.content_hash FROM note_current_revisions c JOIN note_revisions r ON r.revision_id=c.revision_id WHERE c.note_id=$1 AND c.representation=$2")
+                .bind(&self.note_id).bind(item.representation.as_str()).fetch_optional(&mut *tx).await?
+                .map(|r| r.get::<String, _>("content_hash"));
+            content_changed |= previous.as_deref() != Some(item.content_hash.as_str());
+        }
         // A transcription result is never applied over newer Original work.
         for source in self
             .items
@@ -639,6 +649,15 @@ impl Pending {
         if let Some(metadata) = &self.metadata {
             save_metadata(&mut tx, &self.note_id, &self.owner_id, metadata).await?;
         }
+        super::note_provenance::commit(
+            &mut tx,
+            &self.note_id,
+            &self.owner_id,
+            self.metadata.as_ref().and_then(|m| m.provenance.as_ref()),
+            creating,
+            content_changed,
+        )
+        .await?;
         sqlx::query(
             "INSERT INTO note_changes(owner_id,note_id,change_kind,changed_at) VALUES($1,$2,'upsert',$3)",
         )
@@ -1051,6 +1070,14 @@ fn check_shape(request: &SaveRequest) -> R<()> {
     if request.owner_id.is_empty() {
         return Err(SaveError::NotFound);
     }
+    if let Some(provenance) = request
+        .metadata
+        .as_ref()
+        .and_then(|m| m.provenance.as_ref())
+    {
+        super::note_provenance::validate(provenance, &request.owner_id)
+            .map_err(SaveError::InvalidRequest)?;
+    }
     let metadata_only = matches!(request.target, Target::Update { .. })
         && request
             .metadata
@@ -1275,6 +1302,9 @@ fn request_hash(request: &SaveRequest) -> String {
     if let Some(m) = &request.metadata {
         hashed["metadata"] =
             json!({"title": m.title, "tags": m.tags, "project_ids": m.project_ids});
+        if let Some(provenance) = &m.provenance {
+            hashed["metadata"]["provenance"] = provenance.clone();
+        }
     }
     let mut text = String::new();
     canonical(&hashed, &mut text);
