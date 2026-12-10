@@ -1,3 +1,7 @@
+## 2.6.1
+
+- Permit explicitly selected UTF-8 CSV resources for temporary content jobs, preserving the original MIME/filename and existing owner checks. Cortex already supports text/csv extraction.
+
 ## 2.6.0
 
 - Correct temporary Cortex SSE acceptance, durable execution recovery, cancellation and owner/app-scoped cleanup for explicit note questions. Save private drafts through immutable content-addressed Couch writes and clear terminal prompt text.

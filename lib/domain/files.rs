@@ -83,6 +83,7 @@ impl Purpose {
                 "image/avif",
                 "application/pdf",
                 "text/plain",
+                "text/csv",
                 "audio/mpeg",
                 "audio/wav",
                 "audio/ogg",
