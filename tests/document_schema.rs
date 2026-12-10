@@ -534,6 +534,11 @@ async fn filtered_live_formats_are_opt_in_and_older_formats_reject_filter_fields
         .await
         .is_ok()
     );
+    let mut nullable = document.clone();
+    for key in ["period_field", "period_from", "period_to"] {
+        nullable["items"][0][key] = Value::Null;
+    }
+    assert!(note_documents::check_document(Family::Original, 3, &nullable, &NOTE_LIMITS).is_ok());
     for version in [1, 2] {
         assert_eq!(
             note_documents::check_document(Family::Original, version, &document, &NOTE_LIMITS)

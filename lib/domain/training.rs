@@ -32,7 +32,7 @@ type R<T> = std::result::Result<T, NoteError>;
 pub const SCHEMA: &str = "training-feedback";
 /// Schema versions that this server can validate.
 pub fn supports(version: i64) -> bool {
-    version == 1
+    matches!(version, 1 | 2)
 }
 /// Pressure (0 to 1000) and tilt (mrad) use the ranges of note strokes.
 const PRESSURE_MAX: i64 = 1000;
@@ -222,9 +222,9 @@ struct Example<'a> {
     model_version: &'a str,
     path: String,
 }
-fn example<'a>(value: &'a Value, path: String) -> R<Example<'a>> {
+fn example<'a>(value: &'a Value, path: String, version: i64) -> R<Example<'a>> {
     let e = Obj::new(value, &path)?;
-    e.allow(&[
+    let mut fields = vec![
         "event_id",
         "segment_id",
         "source_item_ids",
@@ -234,7 +234,37 @@ fn example<'a>(value: &'a Value, path: String) -> R<Example<'a>> {
         "stage",
         "language",
         "model_version",
-    ])?;
+    ];
+    if version == 2 {
+        fields.extend([
+            "recognition_language",
+            "translation_language",
+            "translation",
+        ]);
+    }
+    e.allow(&fields)?;
+    if version == 2 {
+        review_language(
+            e.str("recognition_language")?,
+            &e.at("recognition_language"),
+        )?;
+        if e.opt("translation_language").is_some() {
+            review_language(
+                e.str("translation_language")?,
+                &e.at("translation_language"),
+            )?;
+        }
+        if e.opt("translation").is_some() {
+            e.text("translation")?;
+            if e.opt("translation_language").is_none() {
+                return Err(invalid(
+                    "missing_field",
+                    "A translation needs its target language",
+                    &e.at("translation_language"),
+                ));
+            }
+        }
+    }
     let event_id = e.reference("event_id")?;
     let segment_id = e.reference("segment_id")?;
     let mut source_item_ids = vec![];
@@ -293,6 +323,26 @@ fn example<'a>(value: &'a Value, path: String) -> R<Example<'a>> {
     })
 }
 
+/// Review labels do not change the model/run language. BCP47-shaped tags keep
+/// multilingual human ground truth and independent translation targets bounded.
+fn review_language(value: &str, path: &str) -> R<()> {
+    let mut parts = value.split('-');
+    let primary = parts.next().unwrap_or("");
+    if value.len() > 35
+        || !(2..=8).contains(&primary.len())
+        || !primary.bytes().all(|c| c.is_ascii_alphabetic())
+        || parts.any(|part| {
+            !(1..=8).contains(&part.len()) || !part.bytes().all(|c| c.is_ascii_alphanumeric())
+        })
+    {
+        return Err(invalid(
+            "invalid_language",
+            "Use a bounded BCP47 language tag",
+            path,
+        ));
+    }
+    Ok(())
+}
 fn not_completed() -> NoteError {
     NoteError::new(
         StatusCode::CONFLICT,
@@ -363,23 +413,6 @@ async fn submit_inner(store: &Store, owner: &str, run_id: &str, raw: &[u8]) -> R
             ),
         ));
     }
-    let mut examples: Vec<Example> = vec![];
-    for (i, value) in list.iter().enumerate() {
-        let next = example(value, format!("events[{i}]"))?;
-        match examples.iter().find(|e| e.event_id == next.event_id) {
-            // The same event twice in one request counts once.
-            Some(known) if known.value == next.value => {}
-            Some(_) => {
-                return Err(invalid(
-                    "duplicate_event_id",
-                    "The request sends one event id with different events",
-                    &format!("{}.event_id", next.path),
-                ));
-            }
-            None => examples.push(next),
-        }
-    }
-
     // The published schema version and its registered fields.
     let (version, fields) = schemas::published_fields(store, SCHEMA, requested)
         .await
@@ -399,6 +432,24 @@ async fn submit_inner(store: &Store, owner: &str, run_id: &str, raw: &[u8]) -> R
             "No validator exists for this schema version",
         ));
     }
+
+    let mut examples: Vec<Example> = vec![];
+    for (i, value) in list.iter().enumerate() {
+        let next = example(value, format!("events[{i}]"), version)?;
+        match examples.iter().find(|e| e.event_id == next.event_id) {
+            // The same event twice in one request counts once.
+            Some(known) if known.value == next.value => {}
+            Some(_) => {
+                return Err(invalid(
+                    "duplicate_event_id",
+                    "The request sends one event id with different events",
+                    &format!("{}.event_id", next.path),
+                ));
+            }
+            None => examples.push(next),
+        }
+    }
+
     for e in &examples {
         if let Err((code, path)) = schemas::check_fields(&fields, e.value) {
             let at = if path.is_empty() {

@@ -1,3 +1,8 @@
+## 2.5.1 — 2026-12-10
+
+- Add opt-in immutable training-feedback v2 reviewed recognition language and independent translation metadata. Preserve v1 defaults, original run/model/source provenance, immutable retry intent, and received-versus-approved training gates.
+- Retain the live filtered Original3/Typed2 formats and mixed-client protection delivered in2.5.0; new note and feedback formats remain opt-in.
+
 ## 2.4.2 — 2026-12-10
 
 - Accept an optional x-room-expires-at transport guard for Instant reads, edits and file operations. Bind the request store to that generation inside every read and CAS retry, including a replacement between read and atomic commit.
