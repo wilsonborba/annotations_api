@@ -25,6 +25,9 @@ pub struct File {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Room {
     pub code: String,
+    /// Authenticated creator. Never exposed on the public room payload.
+    #[serde(default)]
+    pub manager_id: Option<String>,
     pub created_at: i64,
     pub expires_at: i64,
     pub revision: i64,
@@ -151,6 +154,16 @@ pub async fn validate(store: &Store, room: &Room) -> Result<()> {
     Ok(())
 }
 pub async fn create(store: &Store, code: &str, input: Create, now: i64) -> Result<Room> {
+    create_managed(store, code, input, now, None).await
+}
+
+pub async fn create_managed(
+    store: &Store,
+    code: &str,
+    input: Create,
+    now: i64,
+    manager_id: Option<String>,
+) -> Result<Room> {
     if !core::slug(code) {
         return Err(Error::bad(
             "invalid_room_code: Use letters, digits, hyphens or underscores",
@@ -158,6 +171,7 @@ pub async fn create(store: &Store, code: &str, input: Create, now: i64) -> Resul
     }
     let room = Room {
         code: code.into(),
+        manager_id,
         created_at: now,
         expires_at: now + ROOM_SECONDS,
         revision: 0,

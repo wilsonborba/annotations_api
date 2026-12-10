@@ -1,3 +1,8 @@
+## 2.4.1 — 2026-12-10
+
+- Bind an Instant room generation to its optional authenticated creator, keeping manager identity out of public room payloads. Add an owner-checked manager metadata route for existing visitor telemetry reads.
+- Anonymous rooms remain open without login and cannot be claimed by knowing a code; replacements receive a new creator identity and live rooms remain protected from overwrite. No visitor collection or note schema change.
+
 ## 2.4.0 — 2026-12-10
 
 - Support opt-in note-original v2 standalone tables with strict typed-cell and rich-text validation. Keep v1 immutable and default; v2 publication requires make_default=false.
