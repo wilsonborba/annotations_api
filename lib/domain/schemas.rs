@@ -93,9 +93,11 @@ pub async fn publish_with_default(
     version: i64,
     make_default: bool,
 ) -> Result<Value> {
-    if name == "note-original" && version == 2 && make_default {
+    if ((name == "note-original" && version >= 2) || (name == "note-typed" && version >= 2))
+        && make_default
+    {
         return Err(Error::bad(
-            "note-original v2 is opt-in; publish with make_default=false",
+            "New note formats are opt-in; publish with make_default=false",
         ));
     }
     let mut tx = store.db.begin().await?;
