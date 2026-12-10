@@ -395,7 +395,7 @@ async fn feedback_needs_a_published_schema_and_a_completed_run() {
     assert_eq!(r.body["code"], "schema_not_published");
     // A feedback schema version without a validator cannot be drafted.
     let mut draft = family("training-feedback");
-    draft.version = 2;
+    draft.version = 3;
     assert!(schemas::draft(&store, draft).await.is_err());
 
     let (_, router) = setup().await;
@@ -1002,4 +1002,118 @@ async fn legacy_invalid_stroke_envelope_was_never_stored_and_corrected_same_id_r
     assert_eq!(intake[0]["provenance"]["run_id"], run);
     assert_eq!(intake[0]["provenance"]["language"], "en");
     assert_eq!(intake[0]["provenance"]["platform"], "linux");
+}
+
+#[tokio::test]
+async fn multilingual_review_v2_keeps_run_provenance_and_translation_on_retry() {
+    let (store, router) = setup().await;
+    let draft: schemas::Draft = serde_json::from_str(include_str!(
+        "fixtures/document_schema/families/training-feedback.v2.json"
+    ))
+    .unwrap();
+    schemas::draft(&store, draft).await.unwrap();
+    assert!(
+        schemas::publish(&store, "training-feedback", 2)
+            .await
+            .is_err()
+    );
+    schemas::publish_with_default(&store, "training-feedback", 2, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        schemas::published_fields(&store, "training-feedback", None)
+            .await
+            .unwrap()
+            .0,
+        1
+    );
+    let run = completed_run(&router, A, json!({"source_hash": "a".repeat(64)})).await;
+    let mut first = event("multilingual-review", "accepted", "สวัสดี");
+    first["recognition_language"] = json!("th");
+    first["translation_language"] = json!("pt-BR");
+    first["translation"] = json!("Olá");
+    let path = format!("/me/transcriptions/{run}/feedback");
+    let body = json!({"schema_version": 2, "events": [first.clone()]});
+    let submitted = call(&router, "POST", &path, A, body.clone()).await;
+    assert_eq!(submitted.status, StatusCode::CREATED, "{}", submitted.body);
+    let retried = call(&router, "POST", &path, A, body).await;
+    assert_eq!(retried.status, StatusCode::OK);
+    assert_eq!(submitted.body, retried.body);
+    let mut changed = first.clone();
+    changed["recognition_language"] = json!("pt-BR");
+    let conflict = call(
+        &router,
+        "POST",
+        &path,
+        A,
+        json!({"schema_version":2,"events":[changed.clone()]}),
+    )
+    .await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    changed["event_id"] = json!("edited-language-intent");
+    let edited = call(
+        &router,
+        "POST",
+        &path,
+        A,
+        json!({"schema_version":2,"events":[changed]}),
+    )
+    .await;
+    assert_eq!(edited.status, StatusCode::CREATED);
+    let old = feedback(
+        &router,
+        A,
+        &run,
+        vec![event("unchanged-v1", "accepted", "hello")],
+    )
+    .await;
+    assert_eq!(old.status, StatusCode::CREATED);
+    let leaked = feedback(&router, A, &run, vec![first.clone()]).await;
+    assert_eq!(leaked.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let lines = export(&store, true, true).await;
+    assert_eq!(lines.len(), 3);
+    let saved = lines
+        .iter()
+        .find(|line| line["event_id"] == "multilingual-review")
+        .unwrap();
+    assert_eq!(saved["schema_version"], 2);
+    assert_eq!(saved["provenance"]["language"], "en");
+    assert_eq!(saved["event"], first);
+    assert!(
+        export(&store, false, false).await.is_empty(),
+        "receipt is not training approval"
+    );
+    for (field, value) in [
+        ("recognition_language", json!("../../bad")),
+        ("translation_language", json!("")),
+        ("translation", json!(12)),
+    ] {
+        let mut invalid = first.clone();
+        invalid["event_id"] = json!(format!("invalid-{field}"));
+        invalid[field] = value;
+        let r = call(
+            &router,
+            "POST",
+            &path,
+            A,
+            json!({"schema_version":2,"events":[invalid]}),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    }
+    let mut missing_target = first;
+    missing_target
+        .as_object_mut()
+        .unwrap()
+        .remove("translation_language");
+    let r = call(
+        &router,
+        "POST",
+        &path,
+        A,
+        json!({"schema_version":2,"events":[missing_target]}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(documents(&store), 3);
 }

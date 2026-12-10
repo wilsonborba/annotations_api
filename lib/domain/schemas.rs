@@ -93,12 +93,13 @@ pub async fn publish_with_default(
     version: i64,
     make_default: bool,
 ) -> Result<Value> {
-    if ((name == "note-original" && version >= 2) || (name == "note-typed" && version >= 2))
-        && make_default
+    if ((name == "note-original" && version >= 2)
+        || (name == "note-typed" && version >= 2)
+        || (name == "training-feedback" && version == 2)) && make_default
     {
-        return Err(Error::bad(
-            "New note formats are opt-in; publish with make_default=false",
-        ));
+        return Err(Error::bad(format!(
+            "{name} v{version} is opt-in; publish with make_default=false"
+        )));
     }
     let mut tx = store.db.begin().await?;
     let r=sqlx::query("UPDATE schema_versions SET status='published' WHERE name=$1 AND version=$2 AND status='draft'").bind(name).bind(version).execute(&mut *tx).await?;
