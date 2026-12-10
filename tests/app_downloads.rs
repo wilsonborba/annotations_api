@@ -411,6 +411,19 @@ async fn admin_download_crud_requires_admin_and_serves_verified_releases() {
     let active_dl = call(&router, "GET", "/downloads/android/apk", &[], Body::empty()).await;
     assert_eq!(active_dl.body, apk_v2);
 
+    // The active Android pointer is a deletion guard, including operator mistakes.
+    let protected = call(
+        &router,
+        "DELETE",
+        &format!("/admin/downloads/android/{rel2_id}"),
+        &[ADMIN],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(protected.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let still_active = call(&router, "GET", "/downloads/android/apk", &[], Body::empty()).await;
+    assert_eq!(still_active.body, apk_v2);
+
     // Delete rel1 cleans Postgres, CouchDB doc and FSM entry.
     let del = call(
         &router,

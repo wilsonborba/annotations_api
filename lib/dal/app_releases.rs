@@ -295,12 +295,16 @@ pub async fn activate(
 ) -> Result<AppReleaseRecord> {
     let ts = now();
     let mut tx = store.db.begin().await?;
-    let existing =
-        sqlx::query("SELECT release_id FROM app_releases WHERE release_id = $1 AND platform = $2")
-            .bind(release_id)
-            .bind(platform.as_str())
-            .fetch_optional(&mut *tx)
-            .await?;
+    let select = if store.postgres() {
+        "SELECT release_id FROM app_releases WHERE release_id = $1 AND platform = $2 FOR UPDATE"
+    } else {
+        "SELECT release_id FROM app_releases WHERE release_id = $1 AND platform = $2"
+    };
+    let existing = sqlx::query(select)
+        .bind(release_id)
+        .bind(platform.as_str())
+        .fetch_optional(&mut *tx)
+        .await?;
     if existing.is_none() {
         return Err(Error::missing());
     }
@@ -311,7 +315,7 @@ pub async fn activate(
     .bind(platform.as_str())
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
+    let activated = sqlx::query(
         "UPDATE app_releases SET is_active = 1, updated_at = $1 WHERE release_id = $2 AND platform = $3",
     )
     .bind(ts)
@@ -319,6 +323,9 @@ pub async fn activate(
     .bind(platform.as_str())
     .execute(&mut *tx)
     .await?;
+    if activated.rows_affected() != 1 {
+        return Err(Error::missing());
+    }
     tx.commit().await?;
 
     let row = sqlx::query(
@@ -338,7 +345,7 @@ pub async fn activate(
 pub async fn delete(store: &Store, platform: ReleasePlatform, release_id: &str) -> Result<()> {
     let mut tx = store.db.begin().await?;
     let row = sqlx::query(
-        "SELECT fsm_key, document_id FROM app_releases WHERE release_id = $1 AND platform = $2",
+        "SELECT fsm_key, document_id, is_active FROM app_releases WHERE release_id = $1 AND platform = $2",
     )
     .bind(release_id)
     .bind(platform.as_str())
@@ -347,13 +354,23 @@ pub async fn delete(store: &Store, platform: ReleasePlatform, release_id: &str) 
     let Some(row) = row else {
         return Err(Error::missing());
     };
+    if platform == ReleasePlatform::Android && row.try_get::<i64, _>("is_active")? == 1 {
+        return Err(Error::bad(
+            "Replace the active Android release before deleting it",
+        ));
+    }
     let fsm_key: String = row.try_get("fsm_key")?;
     let document_id: String = row.try_get("document_id")?;
-    sqlx::query("DELETE FROM app_releases WHERE release_id = $1 AND platform = $2")
+    let removed = sqlx::query("DELETE FROM app_releases WHERE release_id = $1 AND platform = $2 AND (platform <> 'android' OR is_active = 0)")
         .bind(release_id)
         .bind(platform.as_str())
         .execute(&mut *tx)
         .await?;
+    if removed.rows_affected() != 1 {
+        return Err(Error::bad(
+            "The Android release became active; deletion stopped",
+        ));
+    }
     tx.commit().await?;
 
     let _ = store.docs.delete(&document_id).await;
