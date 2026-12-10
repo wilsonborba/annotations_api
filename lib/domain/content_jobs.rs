@@ -338,6 +338,21 @@ async fn release_files(store: &Store, job_id: &str) -> R<()> {
     Ok(())
 }
 
+/// Only temporary copies created by this job are eligible for cleanup.
+async fn cleanup_cortex(store: &Store, owner: &str, job_id: &str, session_id: &str) -> R<bool> {
+    if store.cortex.delete_chat(owner, session_id).await.is_err() {
+        return Ok(false);
+    }
+    let ids: Vec<String> = sqlx::query_scalar("SELECT cortex_file_id FROM content_job_files WHERE job_id=$1 AND cortex_file_id IS NOT NULL")
+        .bind(job_id).fetch_all(&store.db).await?;
+    for id in ids {
+        if store.cortex.delete_file(owner, &id).await.is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 async fn run_job(store: &Store, owner: &str, job_id: &str) -> R<()> {
     let row =
         sqlx::query("SELECT status,prompt_text FROM content_jobs WHERE job_id=$1 AND owner_id=$2")
@@ -442,9 +457,30 @@ async fn run_job(store: &Store, owner: &str, job_id: &str) -> R<()> {
         return Ok(());
     }
 
+    let accepted_store = store.clone();
+    let accepted_job = job_id.to_owned();
+    let accepted: crate::dal::cortex::AcceptanceObserver = std::sync::Arc::new(move |sid, oid| {
+        let store = accepted_store.clone();
+        let job = accepted_job.clone();
+        Box::pin(async move {
+            let mut tx = store.db.begin().await.map_err(crate::core::Error::from)?;
+            let changed = sqlx::query("UPDATE content_jobs SET status='running',cortex_session_id=$1,cortex_output_id=$2,updated_at=$3 WHERE job_id=$4 AND status IN ('queued','uploading')")
+                .bind(&sid).bind(&oid).bind(core::now()).bind(&job).execute(&mut *tx).await.map_err(crate::core::Error::from)?.rows_affected();
+            if changed == 1 {
+                append_event_tx(&mut tx, &job, "running")
+                    .await
+                    .map_err(|e| crate::core::Error(e.status, e.message))?;
+            } else {
+                sqlx::query("UPDATE content_jobs SET cortex_session_id=$1,cortex_output_id=$2 WHERE job_id=$3 AND status='cancelled' AND cortex_session_id IS NULL")
+                    .bind(&sid).bind(&oid).bind(&job).execute(&mut *tx).await.map_err(crate::core::Error::from)?;
+            }
+            tx.commit().await.map_err(crate::core::Error::from)?;
+            Ok(())
+        })
+    });
     let started = match store
         .cortex
-        .start_chat(owner, &prompt_text, cortex_file_ids)
+        .start_chat_observed(owner, &prompt_text, cortex_file_ids, accepted)
         .await
     {
         Ok(s) => s,
@@ -468,7 +504,9 @@ async fn run_job(store: &Store, owner: &str, job_id: &str) -> R<()> {
     }
     tx.commit().await?;
 
-    if claimed == 0 {
+    let already_accepted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM content_jobs WHERE job_id=$1 AND status='running' AND cortex_session_id=$2 AND cortex_output_id=$3")
+        .bind(job_id).bind(&started.session_id).bind(&started.output_id).fetch_one(&store.db).await?;
+    if claimed == 0 && already_accepted == 0 {
         // Cancellation can win while synchronous Cortex start is in flight. Keep
         // the returned remote IDs for cleanup, but do not revive the job or save
         // its result after the owner cancelled it.
@@ -481,12 +519,7 @@ async fn run_job(store: &Store, owner: &str, job_id: &str) -> R<()> {
         .bind(job_id)
         .execute(&store.db)
         .await?;
-        if store
-            .cortex
-            .delete_chat(owner, &started.session_id)
-            .await
-            .is_ok()
-        {
+        if cleanup_cortex(store, owner, job_id, &started.session_id).await? {
             sqlx::query("UPDATE content_jobs SET cortex_cleaned=1,updated_at=$1 WHERE job_id=$2 AND status='cancelled'")
                 .bind(core::now())
                 .bind(job_id)
@@ -521,7 +554,7 @@ async fn poll_and_finish(
     output_id: &str,
 ) -> R<()> {
     let mut final_out = None;
-    for _ in 0..120 {
+    for attempt in 0..300 {
         let cur: String = sqlx::query("SELECT status FROM content_jobs WHERE job_id=$1")
             .bind(job_id)
             .fetch_one(&store.db)
@@ -536,7 +569,14 @@ async fn poll_and_finish(
                 final_out = Some(out);
                 break;
             }
-            Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+            Ok(_) => {
+                tokio::time::sleep(std::time::Duration::from_millis(if attempt < 3 {
+                    50
+                } else {
+                    1000
+                }))
+                .await
+            }
             Err(_) => {
                 return fail_job(store, job_id, "cortex_unavailable", "Cortex poll failed").await;
             }
@@ -591,7 +631,7 @@ async fn finish_job_with_output(
                 .bind(job_id)
                 .fetch_one(&store.db)
                 .await?;
-        if cleaned == 0 && store.cortex.delete_chat(owner, session_id).await.is_ok() {
+        if cleaned == 0 && cleanup_cortex(store, owner, job_id, session_id).await? {
             sqlx::query("UPDATE content_jobs SET cortex_cleaned=1,updated_at=$1 WHERE job_id=$2")
                 .bind(core::now())
                 .bind(job_id)
@@ -608,7 +648,7 @@ async fn finish_job_with_output(
         (None, None, None, 0_i64)
     };
     sqlx::query(
-        "UPDATE content_jobs SET status=$1,draft_document_id=$2,draft_schema_name=$3,draft_schema_version=$4,draft_saved=$5,error_code=$6,error_message=$7,updated_at=$8 WHERE job_id=$9 AND status IN ('queued','uploading','running')",
+        "UPDATE content_jobs SET status=$1,prompt_text='',draft_document_id=$2,draft_schema_name=$3,draft_schema_version=$4,draft_saved=$5,error_code=$6,error_message=$7,updated_at=$8 WHERE job_id=$9 AND status IN ('queued','uploading','running')",
     )
     .bind(next_status)
     .bind(&doc_id)
@@ -624,7 +664,7 @@ async fn finish_job_with_output(
     append_event_tx(&mut tx, job_id, next_status).await?;
     tx.commit().await?;
 
-    if store.cortex.delete_chat(owner, session_id).await.is_ok() {
+    if cleanup_cortex(store, owner, job_id, session_id).await? {
         sqlx::query("UPDATE content_jobs SET cortex_cleaned=1,updated_at=$1 WHERE job_id=$2")
             .bind(core::now())
             .bind(job_id)
@@ -662,14 +702,15 @@ async fn prepare_draft(store: &Store, text: &str) -> R<i64> {
 }
 
 async fn put_draft(store: &Store, job_id: &str, text: &str, version: i64) -> R<String> {
-    let document_id = format!("{DRAFT_SCHEMA}-{job_id}");
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let document_id = format!("{DRAFT_SCHEMA}-{job_id}-{}", &digest[..24]);
     let body = json!({
         "format": "markdown",
         "text": text,
     });
     store
         .docs
-        .put(
+        .put_immutable(
             &document_id,
             &json!({
                 "schema_name": DRAFT_SCHEMA,
@@ -731,7 +772,7 @@ pub async fn resume_unfinished(store: &Store) -> R<usize> {
 async fn fail_job(store: &Store, job_id: &str, code: &str, message: &str) -> R<()> {
     let mut tx = store.db.begin().await?;
     let changed = sqlx::query(
-        "UPDATE content_jobs SET status='failed',error_code=$1,error_message=$2,updated_at=$3 WHERE job_id=$4 AND status IN ('queued','uploading','running')",
+        "UPDATE content_jobs SET status='failed',prompt_text='',error_code=$1,error_message=$2,updated_at=$3 WHERE job_id=$4 AND status IN ('queued','uploading','running')",
     )
     .bind(code)
     .bind(message)
@@ -889,7 +930,7 @@ pub async fn cancel(store: &Store, owner: &str, job_id: &str) -> R<Value> {
         (None, None, None, 0_i64)
     };
     sqlx::query(
-        "UPDATE content_jobs SET status='cancelled',draft_document_id=$1,draft_schema_name=$2,draft_schema_version=$3,draft_saved=$4,updated_at=$5 WHERE job_id=$6 AND owner_id=$7 AND status IN ('queued','uploading','running')",
+        "UPDATE content_jobs SET status='cancelled',prompt_text='',draft_document_id=$1,draft_schema_name=$2,draft_schema_version=$3,draft_saved=$4,updated_at=$5 WHERE job_id=$6 AND owner_id=$7 AND status IN ('queued','uploading','running')",
     )
     .bind(&doc_id)
     .bind(schema_name)
@@ -903,7 +944,7 @@ pub async fn cancel(store: &Store, owner: &str, job_id: &str) -> R<Value> {
     append_event_tx(&mut tx, job_id, "cancelled").await?;
     tx.commit().await?;
     if let Some(sid) = session_id
-        && store.cortex.delete_chat(owner, &sid).await.is_ok()
+        && cleanup_cortex(store, owner, job_id, &sid).await?
     {
         sqlx::query("UPDATE content_jobs SET cortex_cleaned=1,updated_at=$1 WHERE job_id=$2")
             .bind(core::now())
