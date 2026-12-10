@@ -139,7 +139,7 @@ pub async fn upload_and_create(
 
     let fsm_item = store
         .files
-        .upload_path(
+        .upload_release_path(
             &staging,
             &filename,
             input.platform.content_type(),
