@@ -170,7 +170,7 @@ async fn families_are_published_through_the_admin_routes() {
         );
     }
     // A registry entry alone does not teach the server a new version.
-    let draft = json!({"name":"note-original","version":3,"fields":[{"path":"items","field_type":"array","required":true}]});
+    let draft = json!({"name":"note-original","version":4,"fields":[{"path":"items","field_type":"array","required":true}]});
     let (status, _) = call(&router, "POST", "/admin/schemas", Some(&draft)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     // The MVP article validator does not accept note documents.
@@ -495,4 +495,85 @@ async fn original_v2_is_opt_in_and_validates_styled_typed_cells() {
             .code,
         "invalid_count"
     );
+}
+
+#[tokio::test]
+async fn filtered_live_formats_are_opt_in_and_older_formats_reject_filter_fields() {
+    let store = published().await;
+    for (name, version) in [("note-original", 3), ("note-typed", 2)] {
+        let draft = serde_json::from_str(
+            &std::fs::read_to_string(dir("families").join(format!("{name}.v{version}.json")))
+                .unwrap(),
+        )
+        .unwrap();
+        schemas::draft(&store, draft).await.unwrap();
+        assert!(schemas::publish(&store, name, version).await.is_err());
+        schemas::publish_with_default(&store, name, version, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            schemas::published_fields(&store, name, None)
+                .await
+                .unwrap()
+                .0,
+            1
+        );
+    }
+    let card = json!({"id":"live1","kind":"reports_embed","x":0,"y":0,"width":480,"height":320,"report_id":"sales","project_slug":"work","report_slug":"sales","dataset_id":"daily","mode":"live","source":"link","period_field":"day","period_from":"2026-01-01","period_to":"2026-01-31"});
+    let document =
+        json!({"page":{"width":1000,"background":{"kind":"blank"}},"items":[card.clone()]});
+    assert!(
+        note_documents::validate_document(
+            &store,
+            "note-original",
+            Some(3),
+            FileScope::Owner(OWNER),
+            &document,
+            &NOTE_LIMITS
+        )
+        .await
+        .is_ok()
+    );
+    for version in [1, 2] {
+        assert_eq!(
+            note_documents::check_document(Family::Original, version, &document, &NOTE_LIMITS)
+                .unwrap_err()
+                .code,
+            "unknown_field"
+        );
+    }
+    let mut typed_card = card.clone();
+    for key in ["x", "y", "width", "height"] {
+        typed_card.as_object_mut().unwrap().remove(key);
+    }
+    let typed = json!({"blocks":[typed_card]});
+    assert!(
+        note_documents::validate_document(
+            &store,
+            "note-typed",
+            Some(2),
+            FileScope::Owner(OWNER),
+            &typed,
+            &NOTE_LIMITS
+        )
+        .await
+        .is_ok()
+    );
+    assert!(note_documents::check_document(Family::Typed, 1, &typed, &NOTE_LIMITS).is_err());
+    for (key, value) in [
+        ("period_field", json!("day&admin=true")),
+        ("period_from", json!("2026-02-30")),
+        ("period_to", json!("2025-01-01")),
+        ("mode", json!("snapshot")),
+    ] {
+        let mut bad = document.clone();
+        bad["items"][0][key] = value;
+        assert!(note_documents::check_document(Family::Original, 3, &bad, &NOTE_LIMITS).is_err());
+    }
+    let mut partial = document;
+    partial["items"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("period_to");
+    assert!(note_documents::check_document(Family::Original, 3, &partial, &NOTE_LIMITS).is_err());
 }
