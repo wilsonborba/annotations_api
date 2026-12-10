@@ -1072,6 +1072,22 @@ fn validate_report_receipt(receipt: &sqlx::any::AnyRow, project: &str, digest: &
     Ok(())
 }
 
+/// Ordinary annotation resources always belong to the dedicated app destination.
+/// The caller role comes only from the gateway, never the request JSON.
+pub const ANNOTATIONS_REPORTS_PROJECT: &str = "annotations";
+
+pub fn reports_destination(requested: Option<&str>, administrator: bool) -> R<String> {
+    let requested = requested.map(str::trim).filter(|p| !p.is_empty());
+    if !administrator && requested.is_some_and(|p| p != ANNOTATIONS_REPORTS_PROJECT) {
+        return Err(NoteError::new(
+            StatusCode::FORBIDDEN,
+            "reports_destination_forbidden",
+            "Annotation resources use the Annotations destination",
+        ));
+    }
+    Ok(requested.unwrap_or(ANNOTATIONS_REPORTS_PROJECT).to_string())
+}
+
 pub async fn register_report_reference(
     store: &Store,
     owner: &str,
