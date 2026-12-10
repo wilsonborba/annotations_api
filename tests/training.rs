@@ -937,3 +937,34 @@ async fn per_account_rate_and_concurrency_limits() {
     let ok_b2 = feedback(&router, B, &b_run, vec![event("b2", "accepted", "ok")]).await;
     assert_eq!(ok_b2.status, StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn repeated_corrections_export_original_prediction_and_final_ground_truth() {
+    let (store, router) = setup().await;
+    let run = completed_run(&router, A, json!({"source_hash": "prediction-source"})).await;
+    let response = feedback(
+        &router,
+        A,
+        &run,
+        vec![
+            event("prediction-edit-1", "intermediate", "hello"),
+            event("prediction-edit-2", "intermediate", "hello world"),
+            event("prediction-confirmed", "accepted", "hello world"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CREATED);
+    sqlx::query("UPDATE training_feedback SET status='approved_for_training' WHERE event_id='prediction-confirmed'")
+        .execute(&store.db).await.unwrap();
+    let approved = export(&store, false, false).await;
+    assert_eq!(approved.len(), 1);
+    assert_eq!(approved[0]["event"]["suggestion"], "helo");
+    assert_eq!(approved[0]["event"]["correction"], "hello world");
+    assert_eq!(approved[0]["stage"], "accepted");
+    assert_eq!(
+        approved[0]["provenance"]["source_hash"],
+        "prediction-source"
+    );
+    assert_eq!(approved[0]["event"]["segment_id"], "k1");
+    assert!(approved[0]["event"]["strokes"].as_array().unwrap().len() > 0);
+}
