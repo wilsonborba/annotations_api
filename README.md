@@ -137,3 +137,9 @@ recording after 30 minutes and purge saved rows older than 15 days. This backend
 never connects to appdb or changes its schema.
 
 Set `DEVELOPMENT_MODE=true` only in a development environment to enable debug logs.
+
+New Instant clients may send `x-room-expires-at` with the expiry timestamp from
+the room response on reads, edits and file operations. A mismatch returns410
+without adopting or writing into a replacement generation. The guard is checked
+inside room reads and CAS retries; the timestamp is an operation precondition,
+not a new persisted document field. Explicit room creation omits the guard.

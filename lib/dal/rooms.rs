@@ -19,6 +19,8 @@ pub enum Rooms {
     Redis(redis::Client),
     Memory(Arc<Mutex<Memory>>),
     Unavailable,
+    /// Per-request lifetime binding; never persisted or shared between callers.
+    Generation(Arc<Rooms>, i64),
 }
 
 // Use Redis TIME at the atomic boundary as well as the caller's observation.
@@ -77,6 +79,9 @@ impl Rooms {
     pub fn new(redis: Option<redis::Client>) -> Self {
         redis.map(Self::Redis).unwrap_or(Self::Unavailable)
     }
+    pub fn for_generation(self, expires_at: i64) -> Self {
+        Self::Generation(Arc::new(self), expires_at)
+    }
     pub fn fixture() -> Self {
         Self::Memory(Arc::default())
     }
@@ -88,6 +93,13 @@ impl Rooms {
     }
     pub async fn get(&self, code: &str, now: i64) -> Result<Room> {
         match self {
+            Self::Generation(inner, expected) => {
+                let room = Box::pin(inner.get(code, now)).await?;
+                if room.expires_at != *expected {
+                    return Err(expired());
+                }
+                Ok(room)
+            }
             Self::Memory(m) => {
                 let mut state = m.lock().unwrap();
                 if state.live.get(code).is_some_and(|r| r.expires_at <= now) {
@@ -128,6 +140,11 @@ impl Rooms {
             return Err(expired());
         }
         match self {
+            Self::Generation(..) => {
+                return Err(Error::bad(
+                    "room_generation_bound: Open a new room explicitly",
+                ));
+            }
             Self::Memory(m) => {
                 let mut state = m.lock().unwrap();
                 if state
@@ -173,6 +190,22 @@ impl Rooms {
     /// False only means the snapshot changed. Missing and expired states are errors.
     pub async fn compare_set(&self, old: i64, room: &Room, now: i64) -> Result<bool> {
         match self {
+            Self::Generation(inner, expected) => {
+                if room.expires_at != *expected {
+                    return Err(expired());
+                }
+                match Box::pin(inner.compare_set(old, room, now)).await {
+                    Err(error) if error.1.starts_with("invalid_room_write:") => {
+                        // A replacement may win after the bound read, before the atomic CAS.
+                        let current = Box::pin(inner.get(&room.code, now)).await?;
+                        if current.expires_at != *expected {
+                            return Err(expired());
+                        }
+                        Err(error)
+                    }
+                    result => result,
+                }
+            }
             Self::Memory(m) => {
                 let mut state = m.lock().unwrap();
                 let Some(previous) = state.live.get(&room.code) else {
