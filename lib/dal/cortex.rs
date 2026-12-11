@@ -152,6 +152,66 @@ impl HttpCortex {
     }
 }
 
+fn map_cortex_error(status: Option<StatusCode>, error_number: Option<u64>) -> Error {
+    match (status, error_number) {
+        (_, Some(1014)) => Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "input_rejected: This request was blocked by safety checks. Edit your question or attachments and try again.".into(),
+        ),
+        (_, Some(1201)) => Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "input_too_large: This request exceeds the model context limit. Shorten the question or attachments and try again.".into(),
+        ),
+        (Some(StatusCode::TOO_MANY_REQUESTS), _) | (_, Some(1010)) => Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "cortex_busy: The AI service is busy right now. Try again shortly.".into(),
+        ),
+        (Some(s), _) if s == StatusCode::PAYLOAD_TOO_LARGE => Error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "input_too_large: This request exceeds the model context limit. Shorten the question or attachments and try again.".into(),
+        ),
+        (Some(s), _) if s.is_client_error() => Error(
+            s,
+            "cortex_rejected: This request could not be accepted. Edit your question or attachments and try again.".into(),
+        ),
+        _ => Error::unavailable(),
+    }
+}
+
+fn cortex_output_error(error_number: Option<u64>) -> (String, String) {
+    match error_number {
+        Some(1014) => (
+            "input_rejected".into(),
+            "This request was blocked by safety checks. Edit your question or attachments and try again.".into(),
+        ),
+        Some(1201) => (
+            "input_too_large".into(),
+            "This request exceeds the model context limit. Shorten the question or attachments and try again.".into(),
+        ),
+        Some(1010) => (
+            "cortex_busy".into(),
+            "The AI service is busy right now. Try again shortly.".into(),
+        ),
+        _ => (
+            "cortex_processing_failed".into(),
+            "Temporary note processing stopped".into(),
+        ),
+    }
+}
+
+async fn cortex_http_error(resp: reqwest::Response) -> Error {
+    let status = resp.status();
+    let error_number = resp
+        .json::<Value>()
+        .await
+        .ok()
+        .and_then(|body| {
+            let data = body.get("data").unwrap_or(&body);
+            data["error_number"].as_u64()
+        });
+    map_cortex_error(Some(status), error_number)
+}
+
 fn parse_output(body: &Value) -> Result<CortexOutput> {
     let data = body.get("data").unwrap_or(body);
     let status = match data["status"].as_str().unwrap_or("running") {
@@ -208,7 +268,7 @@ impl CortexClient for HttpCortex {
                 .await
                 .map_err(|_| Error::unavailable())?;
             if !resp.status().is_success() {
-                return Err(Error::unavailable());
+                return Err(cortex_http_error(resp).await);
             }
             let body: Value = resp.json().await.map_err(|_| Error::unavailable())?;
             let data = body.get("data").unwrap_or(&body);
@@ -253,7 +313,7 @@ impl CortexClient for HttpCortex {
                 .await
                 .map_err(|_| Error::unavailable())?;
             if !response.status().is_success() {
-                return Err(Error::unavailable());
+                return Err(cortex_http_error(response).await);
             }
             let mut stream = response.bytes_stream();
             let mut decoder = TemporaryStream::default();
@@ -291,7 +351,7 @@ impl CortexClient for HttpCortex {
                 .await
                 .map_err(|_| Error::unavailable())?;
             if !resp.status().is_success() {
-                return Err(Error::unavailable());
+                return Err(cortex_http_error(resp).await);
             }
             let body: Value = resp.json().await.map_err(|_| Error::unavailable())?;
             parse_output(&body)
@@ -319,7 +379,7 @@ impl CortexClient for HttpCortex {
                 return self.get_output(owner, session_id, output_id).await;
             }
             if !resp.status().is_success() {
-                return Err(Error::unavailable());
+                return Err(cortex_http_error(resp).await);
             }
             let body: Value = resp.json().await.map_err(|_| Error::unavailable())?;
             parse_output(&body)
@@ -372,6 +432,7 @@ struct TemporaryStream {
     text: String,
     terminal: bool,
     failed: bool,
+    error_number: Option<u64>,
 }
 impl TemporaryStream {
     fn push(&mut self, chunk: &[u8]) -> Result<Vec<String>> {
@@ -442,12 +503,24 @@ impl TemporaryStream {
         } else if name == "error" {
             self.failed = true;
             self.terminal = true;
+            if let Some(number) = d["error_number"].as_u64() {
+                self.error_number = Some(number);
+            }
         }
         // Thinking/tool events are intentionally never retained or displayed.
         Ok(None)
     }
     fn finish(&self) -> Result<StartedChat> {
-        let (session_id, output_id) = self.ids.clone().ok_or_else(Error::unavailable)?;
+        let Some((session_id, output_id)) = self.ids.clone() else {
+            return Err(if self.failed && self.error_number.is_some() {
+                map_cortex_error(None, self.error_number)
+            } else {
+                Error::unavailable()
+            });
+        };
+        let failed_error = self
+            .failed
+            .then(|| cortex_output_error(self.error_number));
         Ok(StartedChat {
             session_id,
             output_id,
@@ -462,10 +535,8 @@ impl TemporaryStream {
                     OutputStatus::Completed
                 },
                 text: self.text.clone(),
-                error_code: self.failed.then(|| "cortex_processing_failed".into()),
-                error_message: self
-                    .failed
-                    .then(|| "Temporary note processing stopped".into()),
+                error_code: failed_error.as_ref().map(|(code, _)| code.clone()),
+                error_message: failed_error.map(|(_, msg)| msg),
             }),
         })
     }
@@ -536,5 +607,28 @@ mod temporary_stream_tests {
         let out = parser.finish().unwrap().immediate_output.unwrap();
         assert_eq!(out.status, OutputStatus::Partial);
         assert_eq!(out.text, "A useful partial answer");
+    }
+    #[test]
+    fn accept_stage_security_block_preserves_input_rejected_error() {
+        let mut parser = TemporaryStream::default();
+        let wire = "event: error\ndata: {\"message\":\"Are you kidding me, clown?\",\"data\":{\"error_number\":1014}}\n\n";
+        for event in parser.push(wire.as_bytes()).unwrap() {
+            assert!(parser.event(&event).unwrap().is_none());
+        }
+        let err = parser.finish().unwrap_err();
+        assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(err.1.starts_with("input_rejected: "), "{}", err.1);
+        assert!(err.1.contains("safety checks"), "{}", err.1);
+    }
+    #[test]
+    fn accept_stage_token_limit_preserves_input_too_large_error() {
+        let mut parser = TemporaryStream::default();
+        let wire = "event: error\ndata: {\"message\":\"The input is over the token limit\",\"data\":{\"error_number\":1201}}\n\n";
+        for event in parser.push(wire.as_bytes()).unwrap() {
+            assert!(parser.event(&event).unwrap().is_none());
+        }
+        let err = parser.finish().unwrap_err();
+        assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(err.1.starts_with("input_too_large: "), "{}", err.1);
     }
 }
