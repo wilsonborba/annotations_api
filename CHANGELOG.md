@@ -1,3 +1,8 @@
+## 2.7.2
+
+- Preserve structured Cortex error numbers and safe user messages from both non-2xx HTTP responses and pre-Accept SSE error events.
+- Map Cortex `1014` to `input_rejected`, `1201` to `input_too_large`, and `429` or `1010` to `cortex_busy`, keeping `cortex_unavailable` for `5xx` and transport errors instead of reporting every start failure as `"Cortex start failed"`.
+
 ## 2.6.3
 
 - Protect the active Android APK from administrative deletion. Serialize activation of an existing release against deletion with a PostgreSQL target-row lock, condition inactive deletion atomically, and roll back missing-target activation. Linux deletion behavior is preserved.
