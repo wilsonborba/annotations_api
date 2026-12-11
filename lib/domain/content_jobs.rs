@@ -502,8 +502,9 @@ async fn run_job(store: &Store, owner: &str, job_id: &str) -> R<()> {
             .await
         {
             Ok(id) => id,
-            Err(_) => {
-                return fail_job(store, job_id, "cortex_unavailable", "Cortex upload failed").await;
+            Err(err) => {
+                let (code, message) = cortex_job_failure(err, "Cortex upload failed");
+                return fail_job(store, job_id, code, &message).await;
             }
         };
         sqlx::query(
@@ -555,8 +556,9 @@ async fn run_job(store: &Store, owner: &str, job_id: &str) -> R<()> {
         .await
     {
         Ok(s) => s,
-        Err(_) => {
-            return fail_job(store, job_id, "cortex_unavailable", "Cortex start failed").await;
+        Err(err) => {
+            let (code, message) = cortex_job_failure(err, "Cortex start failed");
+            return fail_job(store, job_id, code, &message).await;
         }
     };
     let mut tx = store.db.begin().await?;
@@ -648,8 +650,9 @@ async fn poll_and_finish(
                 }))
                 .await
             }
-            Err(_) => {
-                return fail_job(store, job_id, "cortex_unavailable", "Cortex poll failed").await;
+            Err(err) => {
+                let (code, message) = cortex_job_failure(err, "Cortex poll failed");
+                return fail_job(store, job_id, code, &message).await;
             }
         }
     }
@@ -838,6 +841,17 @@ pub async fn resume_unfinished(store: &Store) -> R<usize> {
         handled += 1;
     }
     Ok(handled)
+}
+
+fn cortex_job_failure(err: crate::core::Error, unavailable_message: &str) -> (&'static str, String) {
+    let note_err = NoteError::from(err);
+    match note_err.code.as_str() {
+        "input_rejected" => ("input_rejected", note_err.message),
+        "input_too_large" => ("input_too_large", note_err.message),
+        "cortex_busy" => ("cortex_busy", note_err.message),
+        "cortex_rejected" => ("cortex_rejected", note_err.message),
+        _ => ("cortex_unavailable", unavailable_message.to_string()),
+    }
 }
 
 async fn fail_job(store: &Store, job_id: &str, code: &str, message: &str) -> R<()> {
