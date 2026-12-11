@@ -3,7 +3,7 @@ use annotations_api::{
     core::Result as CoreResult,
     dal::{
         Store,
-        cortex::{BoxFuture, CortexClient, CortexOutput, OutputStatus, StartedChat},
+        cortex::{BoxFuture, CortexClient, CortexOutput, HttpCortex, OutputStatus, StartedChat},
     },
     domain::App,
     presentation,
@@ -12,6 +12,7 @@ use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode},
+    routing::post,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -157,10 +158,9 @@ impl CortexClient for MockCortex {
     }
 }
 
-async fn setup(cortex: Arc<MockCortex>) -> (Store, Router) {
+async fn setup_with_client(cortex: Arc<dyn CortexClient>) -> (Store, Router) {
     let mut store = Store::fixture().await;
-    store.cortex = cortex.clone();
-    *cortex.store_ref.lock().unwrap() = Some(store.clone());
+    store.cortex = cortex;
     for name in ["note-original", "content-job-draft"] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
             "tests/fixtures/document_schema/families/{name}.v1.json"
@@ -177,6 +177,12 @@ async fn setup(cortex: Arc<MockCortex>) -> (Store, Router) {
     let router = presentation::router(App {
         store: store.clone(),
     });
+    (store, router)
+}
+
+async fn setup(cortex: Arc<MockCortex>) -> (Store, Router) {
+    let (store, router) = setup_with_client(cortex.clone()).await;
+    *cortex.store_ref.lock().unwrap() = Some(store.clone());
     (store, router)
 }
 
@@ -956,4 +962,130 @@ async fn owner_terminal_cleanup_preserves_originals_shared_inputs_and_private_dr
         .1["draft"],
         draft
     );
+}
+
+async fn run_http_cortex_error_case(
+    cortex_router: Router,
+    client_job_id: &str,
+    expected_code: &str,
+    expected_message_fragment: &str,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, cortex_router).await.unwrap();
+    });
+
+    let cortex = HttpCortex::client(format!("http://{addr}"), reqwest::Client::new());
+    let (_, router) = setup_with_client(cortex).await;
+
+    let (status, created) = call(
+        &router,
+        "POST",
+        "/me/content_jobs",
+        Some(A),
+        Some(json!({
+            "client_job_id": client_job_id,
+            "kind": "study_notes",
+            "text": "Summarize this note"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let job_id = created["job_id"].as_str().unwrap().to_string();
+
+    let mut terminal = Value::Null;
+    for _ in 0..80 {
+        let (_, cur) = call(
+            &router,
+            "GET",
+            &format!("/me/content_jobs/{job_id}"),
+            Some(A),
+            None,
+        )
+        .await;
+        if cur["status"] == "failed" {
+            terminal = cur;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    server.abort();
+
+    assert_eq!(terminal["status"], "failed", "{terminal}");
+    assert_eq!(terminal["error"]["code"], expected_code, "{terminal}");
+    let message = terminal["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        message.contains(expected_message_fragment),
+        "unexpected error message: {message}"
+    );
+}
+
+#[tokio::test]
+async fn http_cortex_sse_accept_1014_preserves_input_rejected() {
+    let cortex_router = Router::new().route(
+        "/chats",
+        post(|| async {
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                "event: error\ndata: {\"message\":\"Are you kidding me, clown?\",\"data\":{\"error_number\":1014}}\n\n",
+            )
+        }),
+    );
+    run_http_cortex_error_case(
+        cortex_router,
+        "http-sse-1014",
+        "input_rejected",
+        "safety checks",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn http_cortex_non_2xx_1201_and_429_and_503_map_distinct_errors() {
+    let too_large_router = Router::new().route(
+        "/chats",
+        post(|| async {
+            (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({
+                    "message": "The input is over the token limit",
+                    "data": {"error_number": 1201}
+                })),
+            )
+        }),
+    );
+    run_http_cortex_error_case(
+        too_large_router,
+        "http-400-1201",
+        "input_too_large",
+        "context limit",
+    )
+    .await;
+
+    let busy_router = Router::new().route(
+        "/chats",
+        post(|| async {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                axum::Json(json!({
+                    "message": "Rate limit exceeded",
+                    "data": {"error_number": 1010}
+                })),
+            )
+        }),
+    );
+    run_http_cortex_error_case(busy_router, "http-429-busy", "cortex_busy", "busy").await;
+
+    let unavailable_router = Router::new().route(
+        "/chats",
+        post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "backend down") }),
+    );
+    run_http_cortex_error_case(
+        unavailable_router,
+        "http-503-unavailable",
+        "cortex_unavailable",
+        "Cortex start failed",
+    )
+    .await;
 }
