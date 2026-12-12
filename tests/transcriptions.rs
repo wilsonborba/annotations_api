@@ -966,3 +966,71 @@ async fn paddle_cloud_runtime_rejects_missing_or_corrupt_fsm_archive_without_com
     }
     panic!("Corrupt model cloud run never terminated cleanly");
 }
+
+#[tokio::test]
+async fn local_only_completed_run_can_be_accepted_while_other_note_run_is_rejected() {
+    let (store, router) = setup().await;
+    let alice = download(&router, A, "v1").await;
+    let (note_a, _oa) = note(&router, "n-local-accept").await;
+    let (note_b, ob) = note(&router, "n-other-note").await;
+    let _ = &note_b;
+
+    // A caller-owned completed run created while the Original note was local-only
+    // has source_revision_id = None and source_note_id = None.
+    let local_source = json!({"source_hash": "h-local-only"});
+    let run = create(&router, A, local_run(&alice, local_source.clone())).await;
+    assert_eq!(run.status, StatusCode::CREATED, "{}", run.body);
+    let local_run_id = run.body["run_id"].as_str().unwrap().to_string();
+    let r = submit(&router, A, &local_run_id, result("e1", local_source, "Local Draft")).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+
+    let r = save(
+        &router,
+        &note_a,
+        1,
+        json!({
+            "representation": "typed",
+            "document": typed("Local Reviewed"),
+            "transcription_run_id": local_run_id
+        }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let t_local = r.body["revisions"][0]["revision_id"].as_str().unwrap();
+    let recorded: Option<String> =
+        sqlx::query("SELECT source_revision_id FROM note_revisions WHERE revision_id=$1")
+            .bind(t_local)
+            .fetch_one(&store.db)
+            .await
+            .unwrap()
+            .get(0);
+    assert_eq!(recorded, None);
+
+    // A completed run bound to a different note is still rejected with 422.
+    let other_source = json!({"source_revision_id": ob});
+    let other_run = create(&router, A, local_run(&alice, other_source.clone())).await;
+    assert_eq!(other_run.status, StatusCode::CREATED, "{}", other_run.body);
+    let other_run_id = other_run.body["run_id"].as_str().unwrap().to_string();
+    let r = submit(
+        &router,
+        A,
+        &other_run_id,
+        result("e1", other_source, "Other Draft"),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+
+    let r = save(
+        &router,
+        &note_a,
+        2,
+        json!({
+            "representation": "typed",
+            "document": typed("Cross Note"),
+            "transcription_run_id": other_run_id
+        }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.body["code"], "transcription_source_mismatch");
+}

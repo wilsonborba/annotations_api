@@ -894,7 +894,7 @@ pub async fn replace(
     let source_revision_id = match body.get("transcription_run_id") {
         None | Some(Value::Null) => None,
         Some(Value::String(run_id)) if representation == Representation::Typed => {
-            Some(transcriptions::accepted_source(store, owner, run_id, note_id).await?)
+            transcriptions::accepted_source(store, owner, run_id, note_id).await?
         }
         Some(Value::String(_)) => {
             return Err(NoteError::invalid(
