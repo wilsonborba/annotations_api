@@ -584,9 +584,15 @@ pub async fn events(store: &Store, owner: &str, run_id: &str, after: i64) -> R<(
 }
 
 /// The Original revision that an accepted typed save names through `transcription_run_id`.
-/// The run must be a completed run of the caller with a saved source revision of this note.
-/// The save itself refuses a source that is no longer the current Original.
-pub async fn accepted_source(store: &Store, owner: &str, run_id: &str, note_id: &str) -> R<String> {
+/// The run must be a completed run of the caller, bound either to a saved source revision
+/// of this note or to a local-only note before first sync (no saved source revision or note).
+/// The save itself refuses a saved source that is no longer the current Original.
+pub async fn accepted_source(
+    store: &Store,
+    owner: &str,
+    run_id: &str,
+    note_id: &str,
+) -> R<Option<String>> {
     let run = own(store, owner, run_id).await?;
     if run.status != "completed" {
         return Err(conflict(
@@ -595,7 +601,8 @@ pub async fn accepted_source(store: &Store, owner: &str, run_id: &str, note_id: 
         ));
     }
     match (&run.source_revision_id, &run.source_note_id) {
-        (Some(revision), Some(note)) if note == note_id => Ok(revision.clone()),
+        (Some(revision), Some(note)) if note == note_id => Ok(Some(revision.clone())),
+        (None, None) => Ok(None),
         _ => Err(NoteError::invalid(
             "transcription_source_mismatch",
             "The transcription run has no saved source revision of this note",
