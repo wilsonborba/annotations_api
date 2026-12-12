@@ -1,3 +1,7 @@
+## 2.7.3
+
+- Allow `PUT /me/notes/{id}` to accept a caller-owned completed `transcription_run_id` created while an Original note was local-only before first sync (`source_revision_id` and `source_note_id` both empty), while keeping `422 transcription_source_mismatch` when bound to another note.
+
 ## 2.7.2
 
 - Preserve structured Cortex error numbers and safe user messages from both non-2xx HTTP responses and pre-Accept SSE error events.
