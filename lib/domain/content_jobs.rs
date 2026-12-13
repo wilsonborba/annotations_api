@@ -843,7 +843,10 @@ pub async fn resume_unfinished(store: &Store) -> R<usize> {
     Ok(handled)
 }
 
-fn cortex_job_failure(err: crate::core::Error, unavailable_message: &str) -> (&'static str, String) {
+fn cortex_job_failure(
+    err: crate::core::Error,
+    unavailable_message: &str,
+) -> (&'static str, String) {
     let note_err = NoteError::from(err);
     match note_err.code.as_str() {
         "input_rejected" => ("input_rejected", note_err.message),

@@ -76,6 +76,8 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/models/{model_version}", Access::Session),
     ("GET", "/me/notes", Access::Session),
     ("POST", "/me/notes", Access::Session),
+    ("GET", "/me/reports/destination", Access::Session),
+    ("GET", "/me/instant/{code}/manager", Access::Session),
     ("GET", "/me/notes/{note_id}", Access::Session),
     ("PUT", "/me/notes/{note_id}", Access::Session),
     ("PATCH", "/me/notes/{note_id}", Access::Session),
@@ -146,6 +148,11 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     (
         "DELETE",
         "/me/content_jobs/{job_id}/execution",
+        Access::Session,
+    ),
+    (
+        "DELETE",
+        "/me/content_jobs/{job_id}/inputs",
         Access::Session,
     ),
     ("GET", "/me/tasks", Access::Session),
