@@ -1,3 +1,7 @@
+## 2.7.5
+
+- Allow optional validated `column_widths` (48 to 800) and `row_heights` (22 to 400) maps on `csv_table` items across `note-original`, `note-typed`, and `instant-room` documents (up to 512 entries, canonical non-negative integer keys up to 100000).
+
 ## 2.7.4
 
 - Allow `PUT /me/notes/{id}` to accept optional `"metadata"` (`title` and `tags`) in the same atomic save transaction, while preserving existing title and tags when `"metadata"` is omitted.
