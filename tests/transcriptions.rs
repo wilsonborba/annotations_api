@@ -981,7 +981,13 @@ async fn local_only_completed_run_can_be_accepted_while_other_note_run_is_reject
     let run = create(&router, A, local_run(&alice, local_source.clone())).await;
     assert_eq!(run.status, StatusCode::CREATED, "{}", run.body);
     let local_run_id = run.body["run_id"].as_str().unwrap().to_string();
-    let r = submit(&router, A, &local_run_id, result("e1", local_source, "Local Draft")).await;
+    let r = submit(
+        &router,
+        A,
+        &local_run_id,
+        result("e1", local_source, "Local Draft"),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
 
     let r = save(

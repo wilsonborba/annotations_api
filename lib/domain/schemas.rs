@@ -93,10 +93,9 @@ pub async fn publish_with_default(
     version: i64,
     make_default: bool,
 ) -> Result<Value> {
-    if ((name == "note-original" && version >= 2)
-        || (name == "note-typed" && version >= 2)
-        || (name == "training-feedback" && version == 2)) && make_default
-    {
+    let opt_in = ((name == "note-original" || name == "note-typed") && version >= 2)
+        || (name == "training-feedback" && version == 2);
+    if opt_in && make_default {
         return Err(Error::bad(format!(
             "{name} v{version} is opt-in; publish with make_default=false"
         )));

@@ -966,7 +966,12 @@ async fn repeated_corrections_export_original_prediction_and_final_ground_truth(
         "prediction-source"
     );
     assert_eq!(approved[0]["event"]["segment_id"], "k1");
-    assert!(approved[0]["event"]["strokes"].as_array().unwrap().len() > 0);
+    assert!(
+        !approved[0]["event"]["strokes"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
