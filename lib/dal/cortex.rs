@@ -201,14 +201,10 @@ fn cortex_output_error(error_number: Option<u64>) -> (String, String) {
 
 async fn cortex_http_error(resp: reqwest::Response) -> Error {
     let status = resp.status();
-    let error_number = resp
-        .json::<Value>()
-        .await
-        .ok()
-        .and_then(|body| {
-            let data = body.get("data").unwrap_or(&body);
-            data["error_number"].as_u64()
-        });
+    let error_number = resp.json::<Value>().await.ok().and_then(|body| {
+        let data = body.get("data").unwrap_or(&body);
+        data["error_number"].as_u64()
+    });
     map_cortex_error(Some(status), error_number)
 }
 
@@ -518,9 +514,7 @@ impl TemporaryStream {
                 Error::unavailable()
             });
         };
-        let failed_error = self
-            .failed
-            .then(|| cortex_output_error(self.error_number));
+        let failed_error = self.failed.then(|| cortex_output_error(self.error_number));
         Ok(StartedChat {
             session_id,
             output_id,

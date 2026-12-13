@@ -414,9 +414,9 @@ impl Ctx<'_> {
     fn paper_item(&mut self, value: &Value, path: &str, area: Area) -> R<()> {
         let item = Obj::new(value, path)?;
         let kind = item.str("kind")?;
-        if !ORIGINAL_KINDS.contains(&kind)
-            && !(self.family == Family::Original && self.version >= 2 && kind == "table")
-        {
+        let is_original_table =
+            self.family == Family::Original && self.version >= 2 && kind == "table";
+        if !ORIGINAL_KINDS.contains(&kind) && !is_original_table {
             return fail("unknown_kind", item.at("kind"));
         }
         if self.family == Family::Instant && !INSTANT_KINDS.contains(&kind) {

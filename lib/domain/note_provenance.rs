@@ -39,10 +39,10 @@ pub fn validate(raw: &Value, owner: &str) -> Result<(), &'static str> {
         {
             return Err("invalid_provenance_platform");
         }
-        if let Some(actor) = fields.get("actor_id") {
-            if actor.as_str() != Some(owner) {
-                return Err("unverified_provenance_actor");
-            }
+        if let Some(actor) = fields.get("actor_id")
+            && actor.as_str() != Some(owner)
+        {
+            return Err("unverified_provenance_actor");
         }
     }
     Ok(())
