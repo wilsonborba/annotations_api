@@ -2670,3 +2670,242 @@ async fn put_note_without_metadata_preserves_existing_title_and_tags() {
     assert_eq!(list.body["items"][0]["title"], "Keep Me");
     assert_eq!(list.body["items"][0]["tags"], json!(["Optics", "Physics"]));
 }
+
+#[tokio::test]
+async fn csv_table_column_widths_and_row_heights_round_trip_through_post_put_patch_and_get() {
+    let (store, router) = setup().await;
+    sqlx::raw_sql(&format!(
+        "INSERT INTO owners(id,display_name) VALUES('{A}','');
+         INSERT INTO files(file_id,owner_id,fsm_reference,sha256,size_bytes,content_type,purpose,status,created_at,updated_at)
+         VALUES('csv-file-1','{A}','fsm-csv-1','{}',32,'text/csv','attachment','ready',1,1);",
+        "a".repeat(64)
+    ))
+    .execute(&store.db)
+    .await
+    .unwrap();
+
+    let orig_doc = |col_widths: Value, row_heights: Value| {
+        json!({
+            "page": {"width": 1000, "background": {"kind": "blank"}},
+            "items": [{
+                "id": "csv-1",
+                "kind": "csv_table",
+                "x": 0,
+                "y": 0,
+                "width": 480,
+                "height": 320,
+                "file_id": "csv-file-1",
+                "column_widths": col_widths,
+                "row_heights": row_heights
+            }]
+        })
+    };
+    let typed_doc = |col_widths: Value, row_heights: Value| {
+        json!({
+            "blocks": [{
+                "id": "t-csv-1",
+                "kind": "csv_table",
+                "file_id": "csv-file-1",
+                "column_widths": col_widths,
+                "row_heights": row_heights
+            }]
+        })
+    };
+
+    // 1. POST /me/notes persists column_widths and row_heights on original and typed.
+    let created = create(
+        &router,
+        A,
+        json!({
+            "client_note_id": "csv-sizes-roundtrip-1",
+            "main_representation": "original",
+            "representations": {
+                "original": {
+                    "document": orig_doc(json!({"0": 220, "3": 64}), json!({"0": 36, "2": 84}))
+                },
+                "typed": {
+                    "document": typed_doc(json!({"0": 180, "1": 96}), json!({"0": 28}))
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let note_id = created.body["note_id"].as_str().unwrap();
+    let uri = format!("/me/notes/{note_id}");
+
+    let detail = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(
+        detail.body["representations"][0]["document"]["items"][0]["column_widths"],
+        json!({"0": 220, "3": 64})
+    );
+    assert_eq!(
+        detail.body["representations"][0]["document"]["items"][0]["row_heights"],
+        json!({"0": 36, "2": 84})
+    );
+    assert_eq!(
+        detail.body["representations"][1]["document"]["blocks"][0]["column_widths"],
+        json!({"0": 180, "1": 96})
+    );
+    assert_eq!(
+        detail.body["representations"][1]["document"]["blocks"][0]["row_heights"],
+        json!({"0": 28})
+    );
+
+    // 2. PUT /me/notes/{id} updates original and typed sizes.
+    let put_orig = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"1\"")],
+        Some(json!({
+            "representation": "original",
+            "document": orig_doc(json!({"0": 260, "2": 112}), json!({"1": 48}))
+        })),
+    )
+    .await;
+    assert_eq!(put_orig.status, StatusCode::OK, "{}", put_orig.body);
+    assert_eq!(put_orig.body["revision"], 2);
+
+    let put_typed = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"2\"")],
+        Some(json!({
+            "representation": "typed",
+            "document": typed_doc(json!({"0": 400}), json!({"0": 44, "4": 120}))
+        })),
+    )
+    .await;
+    assert_eq!(put_typed.status, StatusCode::OK, "{}", put_typed.body);
+    assert_eq!(put_typed.body["revision"], 3);
+
+    let after_put = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(
+        after_put.body["representations"][0]["document"]["items"][0]["column_widths"],
+        json!({"0": 260, "2": 112})
+    );
+    assert_eq!(
+        after_put.body["representations"][0]["document"]["items"][0]["row_heights"],
+        json!({"1": 48})
+    );
+    assert_eq!(
+        after_put.body["representations"][1]["document"]["blocks"][0]["column_widths"],
+        json!({"0": 400})
+    );
+    assert_eq!(
+        after_put.body["representations"][1]["document"]["blocks"][0]["row_heights"],
+        json!({"0": 44, "4": 120})
+    );
+
+    // 3. PATCH /me/notes/{id} with replace op updates csv_table sizes cleanly.
+    let patched_replace = call(
+        &router,
+        "PATCH",
+        &uri,
+        Some(A),
+        &[("if-match", "\"3\"")],
+        Some(json!({
+            "original": {
+                "op": "replace",
+                "item": {
+                    "id": "csv-1",
+                    "kind": "csv_table",
+                    "x": 0,
+                    "y": 0,
+                    "width": 480,
+                    "height": 320,
+                    "file_id": "csv-file-1",
+                    "column_widths": {"0": 310, "5": 72},
+                    "row_heights": {"0": 30, "3": 90}
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(
+        patched_replace.status,
+        StatusCode::OK,
+        "{}",
+        patched_replace.body
+    );
+    assert_eq!(patched_replace.body["revision"], 4);
+
+    let after_replace = call(
+        &router,
+        "GET",
+        &format!("{uri}?view=original"),
+        Some(A),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(
+        after_replace.body["representations"][0]["document"]["items"][0]["column_widths"],
+        json!({"0": 310, "5": 72})
+    );
+    assert_eq!(
+        after_replace.body["representations"][0]["document"]["items"][0]["row_heights"],
+        json!({"0": 30, "3": 90})
+    );
+
+    // 4. PATCH /me/notes/{id} with update op updates column_widths and removes row_heights via null.
+    let patched_update = call(
+        &router,
+        "PATCH",
+        &uri,
+        Some(A),
+        &[("if-match", "\"4\"")],
+        Some(json!({
+            "original": {
+                "op": "update",
+                "id": "csv-1",
+                "changes": {
+                    "column_widths": {"0": 340},
+                    "row_heights": null
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(
+        patched_update.status,
+        StatusCode::OK,
+        "{}",
+        patched_update.body
+    );
+    assert_eq!(patched_update.body["revision"], 5);
+
+    let after_update = call(
+        &router,
+        "GET",
+        &format!("{uri}?view=original"),
+        Some(A),
+        &[],
+        None,
+    )
+    .await;
+    let item = &after_update.body["representations"][0]["document"]["items"][0];
+    assert_eq!(item["column_widths"], json!({"0": 340}));
+    assert!(item.get("row_heights").is_none());
+
+    // 5. Invalid sizes on PUT are rejected with 422 without advancing revision.
+    let invalid = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"5\"")],
+        Some(json!({
+            "representation": "original",
+            "document": orig_doc(json!({"0": 900}), json!({}))
+        })),
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(invalid.body["code"], "out_of_range");
+}
