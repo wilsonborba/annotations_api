@@ -1,3 +1,8 @@
+## 2.7.4
+
+- Allow `PUT /me/notes/{id}` to accept optional `"metadata"` (`title` and `tags`) in the same atomic save transaction, while preserving existing title and tags when `"metadata"` is omitted.
+- Make `migrations/028_v2_note_provenance.sql` idempotent (`CREATE TABLE IF NOT EXISTS`), update the gateway route inventory test with existing session routes, and clean up formatting and Clippy lints.
+
 ## 2.7.3
 
 - Allow `PUT /me/notes/{id}` to accept a caller-owned completed `transcription_run_id` created while an Original note was local-only before first sync (`source_revision_id` and `source_note_id` both empty), while keeping `422 transcription_source_mismatch` when bound to another note.
