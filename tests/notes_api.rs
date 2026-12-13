@@ -2431,3 +2431,242 @@ async fn create_report_handles_lost_response_concurrent_duplicates_and_digest_co
         2
     );
 }
+
+#[tokio::test]
+async fn put_note_with_metadata_title_updates_title_and_keeps_existing_tags() {
+    let (_store, router) = setup().await;
+    let created = create(
+        &router,
+        A,
+        json!({
+            "client_note_id": "put-rename-1",
+            "metadata": {"title": "Initial Title", "tags": ["Biology", "Cells"]},
+            "representations": {"original": {"document": original(40)}}
+        }),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let note_id = created.body["note_id"].as_str().unwrap();
+    let uri = format!("/me/notes/{note_id}");
+
+    let updated = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"1\""), ("idempotency-key", "put-rename-op")],
+        Some(json!({
+            "representation": "original",
+            "document": original(104),
+            "metadata": {"title": "Renamed Note"}
+        })),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    assert_eq!(updated.body["revision"], 2);
+    assert_eq!(updated.headers["etag"], "\"2\"");
+
+    let detail = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.body["revision"], 2);
+    assert_eq!(detail.body["title"], "Renamed Note");
+    assert_eq!(detail.body["tags"], json!(["Biology", "Cells"]));
+
+    let list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let item = list.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["note_id"] == note_id)
+        .unwrap();
+    assert_eq!(item["title"], "Renamed Note");
+    assert_eq!(item["tags"], json!(["Biology", "Cells"]));
+    assert_eq!(item["revision"], 2);
+
+    // Combining metadata and provenance on PUT updates both in the same revision.
+    let with_provenance = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[
+            ("if-match", "\"2\""),
+            ("idempotency-key", "put-rename-prov"),
+        ],
+        Some(json!({
+            "representation": "original",
+            "document": original(160),
+            "metadata": {"title": "Renamed With Provenance"},
+            "provenance": {
+                "last_content_edit": {
+                    "at_ms": 1796205600000_i64,
+                    "platform": "linux",
+                    "actor_id": A
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(
+        with_provenance.status,
+        StatusCode::OK,
+        "{}",
+        with_provenance.body
+    );
+    assert_eq!(with_provenance.body["revision"], 3);
+    let detail_prov = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(detail_prov.body["title"], "Renamed With Provenance");
+    assert_eq!(detail_prov.body["tags"], json!(["Biology", "Cells"]));
+    assert_eq!(
+        detail_prov.body["provenance"]["last_content_edit"]["platform"],
+        "linux"
+    );
+
+    // Invalid metadata is rejected before any write.
+    let invalid = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"3\"")],
+        Some(json!({
+            "representation": "original",
+            "document": original(200),
+            "metadata": {"title": "Other", "owner_id": B}
+        })),
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(invalid.body["code"], "unknown_field");
+}
+
+#[tokio::test]
+async fn put_note_with_empty_or_null_metadata_title_clears_title() {
+    let (store, router) = setup().await;
+    let created = create(
+        &router,
+        A,
+        json!({
+            "client_note_id": "put-clear-title-1",
+            "metadata": {"title": "Original Title", "tags": ["Chemistry"]},
+            "representations": {"original": {"document": original(40)}}
+        }),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let note_id = created.body["note_id"].as_str().unwrap();
+    let uri = format!("/me/notes/{note_id}");
+
+    // Clear with empty string.
+    let cleared_empty = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"1\"")],
+        Some(json!({
+            "representation": "original",
+            "document": original(80),
+            "metadata": {"title": ""}
+        })),
+    )
+    .await;
+    assert_eq!(
+        cleared_empty.status,
+        StatusCode::OK,
+        "{}",
+        cleared_empty.body
+    );
+    assert_eq!(cleared_empty.body["revision"], 2);
+
+    let detail = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(detail.body["title"], Value::Null);
+    assert_eq!(detail.body["tags"], json!(["Chemistry"]));
+    let list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    assert_eq!(list.body["items"][0]["title"], Value::Null);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM note_titles").await, 0);
+
+    // Set a title again, then clear with null.
+    let restored = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"2\"")],
+        Some(json!({
+            "representation": "original",
+            "document": original(120),
+            "metadata": {"title": "Restored Title"}
+        })),
+    )
+    .await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.body);
+    assert_eq!(restored.body["revision"], 3);
+
+    let cleared_null = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"3\"")],
+        Some(json!({
+            "representation": "original",
+            "document": original(160),
+            "metadata": {"title": null}
+        })),
+    )
+    .await;
+    assert_eq!(cleared_null.status, StatusCode::OK, "{}", cleared_null.body);
+    assert_eq!(cleared_null.body["revision"], 4);
+
+    let detail = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(detail.body["title"], Value::Null);
+    assert_eq!(detail.body["tags"], json!(["Chemistry"]));
+    let list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    assert_eq!(list.body["items"][0]["title"], Value::Null);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM note_titles").await, 0);
+}
+
+#[tokio::test]
+async fn put_note_without_metadata_preserves_existing_title_and_tags() {
+    let (_store, router) = setup().await;
+    let created = create(
+        &router,
+        A,
+        json!({
+            "client_note_id": "put-preserve-1",
+            "metadata": {"title": "Keep Me", "tags": ["Physics", "Optics"]},
+            "representations": {"original": {"document": original(40)}}
+        }),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let note_id = created.body["note_id"].as_str().unwrap();
+    let uri = format!("/me/notes/{note_id}");
+
+    let updated = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"1\"")],
+        Some(json!({
+            "representation": "original",
+            "document": original(200)
+        })),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    assert_eq!(updated.body["revision"], 2);
+
+    let detail = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.body["title"], "Keep Me");
+    assert_eq!(detail.body["tags"], json!(["Optics", "Physics"]));
+
+    let list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    assert_eq!(list.body["items"][0]["title"], "Keep Me");
+    assert_eq!(list.body["items"][0]["tags"], json!(["Optics", "Physics"]));
+}
