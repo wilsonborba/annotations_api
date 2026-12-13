@@ -1,3 +1,8 @@
+## 2.8.0
+
+- Expand `/me/tasks` workflow statuses to four canonical values (`open`, `in_progress`, `completed`, `cancelled`, plus input alias `canceled`), with idempotent migration `030_v2_task_container_states.sql` and automatic lazy state backfill for existing owner containers.
+- Send `order_by=-created_at` to Plane Slim, honor `next_page_results` on cursor pagination, sort returned tasks most-recent-first, omit absent `created_at`/`updated_at` fields cleanly, and paginate filtered search (`q`) and `status` queries across Plane pages with deterministic `f:<offset>` cursors.
+
 ## 2.7.5
 
 - Allow optional validated `column_widths` (48 to 800) and `row_heights` (22 to 400) maps on `csv_table` items across `note-original`, `note-typed`, and `instant-room` documents (up to 512 entries, canonical non-negative integer keys up to 100000).

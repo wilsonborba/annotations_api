@@ -201,8 +201,14 @@ fn parse_work_item(v: &Value) -> Result<PlaneWorkItem> {
             .to_string(),
         target_date: v["target_date"].as_str().map(String::from),
         state: v["state"].as_str().unwrap_or_default().to_string(),
-        created_at: v["created_at"].as_str().map(String::from),
-        updated_at: v["updated_at"].as_str().map(String::from),
+        created_at: v["created_at"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        updated_at: v["updated_at"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from),
     })
 }
 
@@ -286,7 +292,10 @@ impl PlaneClient for HttpPlane {
                 .http
                 .get(self.url(&format!("/projects/{project_id}/work-items/")))
                 .header("X-Api-Key", &self.api_key)
-                .query(&[("per_page", limit.to_string())]);
+                .query(&[
+                    ("per_page", limit.to_string()),
+                    ("order_by", "-created_at".to_string()),
+                ]);
             if let Some(c) = cursor {
                 req = req.query(&[("cursor", c)]);
             }
@@ -303,10 +312,15 @@ impl PlaneClient for HttpPlane {
                 .iter()
                 .map(parse_work_item)
                 .collect::<Result<Vec<_>>>()?;
-            let next_cursor = body["next_cursor"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from);
+            let has_more = body["next_page_results"].as_bool().unwrap_or(true);
+            let next_cursor = if has_more {
+                body["next_cursor"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            } else {
+                None
+            };
             Ok(PlaneWorkItemPage {
                 results,
                 next_cursor,
