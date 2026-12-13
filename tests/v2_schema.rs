@@ -120,6 +120,16 @@ async fn migrations_apply_on_clean_database_and_rerun_safely() {
             "ALTER TABLE owner_plane_containers ADD COLUMN IF NOT EXISTS plane_identifier"
         )
     );
+    assert!(
+        include_str!("../migrations/030_v2_task_container_states.sql").contains(
+            "ALTER TABLE owner_plane_containers ADD COLUMN IF NOT EXISTS in_progress_state_id"
+        )
+    );
+    assert!(
+        include_str!("../migrations/030_v2_task_container_states.sql").contains(
+            "ALTER TABLE owner_plane_containers ADD COLUMN IF NOT EXISTS cancelled_state_id"
+        )
+    );
     for table in V2_TABLES {
         let sql =
             format!("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='{table}'");
