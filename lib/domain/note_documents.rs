@@ -556,9 +556,15 @@ impl Ctx<'_> {
     /// Cards shared by every family. `base` lists the keys of the container.
     fn card(&mut self, item: &Obj, kind: &str, base: &[&str]) -> R<()> {
         match kind {
-            "file_card" | "csv_table" | "pdf_preview" => {
+            "file_card" | "pdf_preview" => {
                 item.allow_with(base, &["file_id"])?;
                 self.file(item, "file_id")
+            }
+            "csv_table" => {
+                item.allow_with(base, &["file_id", "column_widths", "row_heights"])?;
+                self.file(item, "file_id")?;
+                csv_table_sizes(item, "column_widths", 48.0, 800.0)?;
+                csv_table_sizes(item, "row_heights", 22.0, 400.0)
             }
             "link_card" => {
                 item.allow_with(base, &["url", "title", "site_name"])?;
@@ -1026,6 +1032,54 @@ impl Ctx<'_> {
 /// Pressure is stored as 0 to 1000; tilt as 0 to pi/2 in milliradians.
 const PRESSURE_MAX: i64 = 1000;
 const TILT_MAX: i64 = 1571;
+const CSV_TABLE_MAX_SIZED_ENTRIES: usize = 512;
+const CSV_TABLE_MAX_SIZE_INDEX: usize = 100_000;
+
+fn is_canonical_csv_table_index(key: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    if key == "0" {
+        return true;
+    }
+    if key.starts_with('0') || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    key.parse::<usize>()
+        .is_ok_and(|index| index <= CSV_TABLE_MAX_SIZE_INDEX)
+}
+
+fn csv_table_sizes(item: &Obj, field: &str, min: f64, max: f64) -> R<()> {
+    let Some(raw) = item.map.get(field) else {
+        return Ok(());
+    };
+    let path = item.at(field);
+    let Some(map) = raw.as_object() else {
+        return fail("invalid_type", path);
+    };
+    if map.len() > CSV_TABLE_MAX_SIZED_ENTRIES {
+        return fail("invalid_count", path);
+    }
+    for (k, v) in map {
+        let entry_path = format!("{path}.{k}");
+        if !is_canonical_csv_table_index(k) {
+            return fail("invalid_type", entry_path);
+        }
+        if !v.is_number() {
+            return fail("invalid_type", entry_path);
+        }
+        let Some(n) = v.as_f64().filter(|n| n.is_finite()) else {
+            return fail("non_finite_number", entry_path);
+        };
+        if n <= 0.0 {
+            return fail("invalid_size", entry_path);
+        }
+        if n < min || n > max {
+            return fail("out_of_range", entry_path);
+        }
+    }
+    Ok(())
+}
 
 static HEX_COLOR: LazyLock<Regex> = LazyLock::new(|| Regex::new("^#[0-9A-Fa-f]{8}$").unwrap());
 static MARKUP: LazyLock<Regex> =
