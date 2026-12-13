@@ -17,8 +17,8 @@ pub mod waitlist;
 use crate::core::{Error, Result, Settings};
 use sqlx::{AnyPool, any::AnyPoolOptions};
 use std::sync::Arc;
-/// Migrations in apply order for SQLite fixtures. 005, 008, 012, 013, 018, 019, 026, 027 and 029 use their tested SQLite equivalents.
-pub const SQLITE_MIGRATIONS: [&str; 29] = [
+/// Migrations in apply order for SQLite fixtures. 005, 008, 012, 013, 018, 019, 023, 025, 026, 027, 029 and 030 use their tested SQLite equivalents.
+pub const SQLITE_MIGRATIONS: [&str; 30] = [
     include_str!("../../migrations/001_schema.sql"),
     include_str!("../../migrations/002_media.sql"),
     include_str!("../../migrations/003_owner_links.sql"),
@@ -48,6 +48,7 @@ pub const SQLITE_MIGRATIONS: [&str; 29] = [
     include_str!("../../tests/sqlite/027_v2_transcription_run_stages.sql"),
     include_str!("../../migrations/028_v2_note_provenance.sql"),
     include_str!("../../tests/sqlite/029_transient_content_job_inputs.sql"),
+    include_str!("../../tests/sqlite/030_v2_task_container_states.sql"),
 ];
 #[derive(Clone)]
 pub struct Store {
