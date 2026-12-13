@@ -582,3 +582,228 @@ async fn filtered_live_formats_are_opt_in_and_older_formats_reject_filter_fields
         .remove("period_to");
     assert!(note_documents::check_document(Family::Original, 3, &partial, &NOTE_LIMITS).is_err());
 }
+
+#[tokio::test]
+async fn csv_table_column_widths_and_row_heights_validate_across_all_families() {
+    let store = published().await;
+    add_file(&store, "csv-1", OWNER, "ready").await;
+
+    let paper_doc = |item: Value| {
+        json!({
+            "page": {"width": 1000, "background": {"kind": "blank"}},
+            "items": [item]
+        })
+    };
+    let typed_doc = |block: Value| json!({"blocks": [block]});
+
+    // Valid sparse maps, empty maps, boundary values, and omitted fields across all families.
+    let valid_cases = [
+        json!({"id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1"}),
+        json!({
+            "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1",
+            "column_widths": {"0": 220, "3": 64},
+            "row_heights": {"0": 36, "2": 84}
+        }),
+        json!({
+            "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1",
+            "column_widths": {},
+            "row_heights": {}
+        }),
+        json!({
+            "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1",
+            "column_widths": {"0": 48, "100000": 800, "5": 120.5},
+            "row_heights": {"0": 22, "100000": 400, "7": 28.25}
+        }),
+    ];
+
+    let room_files: HashSet<String> = ["csv-1".to_string()].into_iter().collect();
+    for item in &valid_cases {
+        let doc = paper_doc(item.clone());
+        for version in [1, 2, 3] {
+            note_documents::check_document(Family::Original, version, &doc, &NOTE_LIMITS)
+                .unwrap_or_else(|e| panic!("note-original v{version} failed: {e:?}"));
+        }
+        note_documents::validate_document(
+            &store,
+            "note-original",
+            Some(1),
+            FileScope::Owner(OWNER),
+            &doc,
+            &NOTE_LIMITS,
+        )
+        .await
+        .unwrap();
+        note_documents::validate_document(
+            &store,
+            "instant-room",
+            Some(1),
+            FileScope::Room(&room_files),
+            &doc,
+            &NOTE_LIMITS,
+        )
+        .await
+        .unwrap();
+
+        let mut block = item.clone();
+        for key in ["x", "y", "width", "height"] {
+            block.as_object_mut().unwrap().remove(key);
+        }
+        let tdoc = typed_doc(block);
+        for version in [1, 2] {
+            note_documents::check_document(Family::Typed, version, &tdoc, &NOTE_LIMITS)
+                .unwrap_or_else(|e| panic!("note-typed v{version} failed: {e:?}"));
+        }
+        note_documents::validate_document(
+            &store,
+            "note-typed",
+            Some(1),
+            FileScope::Owner(OWNER),
+            &tdoc,
+            &NOTE_LIMITS,
+        )
+        .await
+        .unwrap();
+    }
+
+    // Exact maximum entry count (512) passes; 513 fails with invalid_count.
+    let map_of = |count: usize, value: f64| -> Value {
+        let mut m = serde_json::Map::new();
+        for i in 0..count {
+            m.insert(i.to_string(), json!(value));
+        }
+        Value::Object(m)
+    };
+    let max_valid = paper_doc(json!({
+        "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1",
+        "column_widths": map_of(512, 120.0),
+        "row_heights": map_of(512, 32.0)
+    }));
+    assert!(note_documents::check_document(Family::Original, 1, &max_valid, &NOTE_LIMITS).is_ok());
+
+    let too_many_cols = paper_doc(json!({
+        "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1",
+        "column_widths": map_of(513, 120.0)
+    }));
+    assert_eq!(
+        note_documents::check_document(Family::Original, 1, &too_many_cols, &NOTE_LIMITS)
+            .unwrap_err(),
+        DocumentError::new("invalid_count", "items[0].column_widths")
+    );
+    let too_many_rows = paper_doc(json!({
+        "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1",
+        "row_heights": map_of(513, 32.0)
+    }));
+    assert_eq!(
+        note_documents::check_document(Family::Instant, 1, &too_many_rows, &NOTE_LIMITS)
+            .unwrap_err(),
+        DocumentError::new("invalid_count", "items[0].row_heights")
+    );
+
+    // Non-object values (including null) fail with invalid_type at the field path.
+    for field in ["column_widths", "row_heights"] {
+        for bad in [
+            Value::Null,
+            json!([]),
+            json!(120),
+            json!("120"),
+            json!(true),
+        ] {
+            let mut item = json!({
+                "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1"
+            });
+            item[field] = bad;
+            assert_eq!(
+                note_documents::check_document(Family::Original, 1, &paper_doc(item), &NOTE_LIMITS)
+                    .unwrap_err(),
+                DocumentError::new("invalid_type", format!("items[0].{field}"))
+            );
+        }
+    }
+
+    // Non-canonical keys and keys above 100000 fail with invalid_type at field.<key>.
+    for bad_key in [
+        "-1",
+        "01",
+        "00",
+        "+1",
+        "col0",
+        "",
+        " 1",
+        "100001",
+        "999999999999999999999999",
+    ] {
+        let mut m = serde_json::Map::new();
+        m.insert(bad_key.to_string(), json!(120));
+        let doc = paper_doc(json!({
+            "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1",
+            "column_widths": Value::Object(m)
+        }));
+        assert_eq!(
+            note_documents::check_document(Family::Original, 1, &doc, &NOTE_LIMITS).unwrap_err(),
+            DocumentError::new("invalid_type", format!("items[0].column_widths.{bad_key}"))
+        );
+    }
+
+    // Non-number values fail with invalid_type at field.<key>.
+    for bad_val in [json!("120"), Value::Null, json!(true), json!([]), json!({})] {
+        let doc = paper_doc(json!({
+            "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1",
+            "column_widths": {"0": bad_val}
+        }));
+        assert_eq!(
+            note_documents::check_document(Family::Original, 1, &doc, &NOTE_LIMITS).unwrap_err(),
+            DocumentError::new("invalid_type", "items[0].column_widths.0")
+        );
+    }
+
+    // <= 0 fails with invalid_size; out-of-range values fail with out_of_range.
+    for (field, val, expected_code) in [
+        ("column_widths", json!(0), "invalid_size"),
+        ("column_widths", json!(-10), "invalid_size"),
+        ("column_widths", json!(47.99), "out_of_range"),
+        ("column_widths", json!(800.01), "out_of_range"),
+        ("row_heights", json!(0), "invalid_size"),
+        ("row_heights", json!(-1), "invalid_size"),
+        ("row_heights", json!(21.99), "out_of_range"),
+        ("row_heights", json!(400.01), "out_of_range"),
+    ] {
+        let mut item = json!({
+            "id": "c1", "kind": "csv_table", "x": 0, "y": 0, "width": 480, "height": 320, "file_id": "csv-1"
+        });
+        item[field] = json!({"0": val});
+        assert_eq!(
+            note_documents::check_document(Family::Original, 1, &paper_doc(item), &NOTE_LIMITS)
+                .unwrap_err(),
+            DocumentError::new(expected_code, format!("items[0].{field}.0"))
+        );
+
+        let mut typed_block = json!({"id": "c1", "kind": "csv_table", "file_id": "csv-1"});
+        typed_block[field] = json!({"0": val});
+        assert_eq!(
+            note_documents::check_document(Family::Typed, 1, &typed_doc(typed_block), &NOTE_LIMITS)
+                .unwrap_err(),
+            DocumentError::new(expected_code, format!("blocks[0].{field}.0"))
+        );
+    }
+
+    // Non-finite JSON numbers in column_widths are rejected by parse_document.
+    let non_finite_raw = r#"{"page":{"width":1000,"background":{"kind":"blank"}},"items":[{"id":"c1","kind":"csv_table","x":0,"y":0,"width":480,"height":320,"file_id":"csv-1","column_widths":{"0":1e999}}]}"#;
+    assert_eq!(
+        note_documents::parse_document(non_finite_raw.as_bytes(), &NOTE_LIMITS)
+            .unwrap_err()
+            .code,
+        "non_finite_number"
+    );
+
+    // Other card kinds still reject column_widths and row_heights.
+    for kind in ["file_card", "pdf_preview"] {
+        let doc = paper_doc(json!({
+            "id": "f1", "kind": kind, "x": 0, "y": 0, "width": 320, "height": 120, "file_id": "csv-1",
+            "column_widths": {"0": 120}
+        }));
+        assert_eq!(
+            note_documents::check_document(Family::Original, 1, &doc, &NOTE_LIMITS).unwrap_err(),
+            DocumentError::new("unknown_field", "items[0].column_widths")
+        );
+    }
+}
