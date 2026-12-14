@@ -354,7 +354,7 @@ impl View {
     }
 }
 
-pub(crate) const NOTE_COLUMNS: &str = "n.note_id,n.client_note_id,n.main_representation,n.revision,n.created_at,n.updated_at,COALESCE(t.title,'') AS title,p.origin AS provenance_origin,p.last_content_edit AS provenance_edit";
+pub(crate) const NOTE_COLUMNS: &str = "n.note_id,n.client_note_id,n.main_representation,n.revision,n.created_at,n.updated_at,n.auto_sync_enabled,COALESCE(t.title,'') AS title,p.origin AS provenance_origin,p.last_content_edit AS provenance_edit";
 
 /// The summary of one note row of the owner: metadata, current revisions and
 /// whether a publication exists. No document content.
@@ -394,6 +394,7 @@ pub(crate) async fn summary(store: &Store, owner: &str, row: &sqlx::any::AnyRow)
         "study_source": study_source,
         "created_at": row.get::<i64, _>("created_at"),
         "updated_at": row.get::<i64, _>("updated_at"),
+        "auto_sync_enabled": row.get::<i64, _>("auto_sync_enabled") != 0,
         "provenance": super::note_provenance::read_row(row),
     }))
 }
@@ -641,27 +642,40 @@ fn save_body(result: &SaveResult) -> Value {
     })
 }
 
-async fn existing(store: &Store, owner: &str, client_note_id: &str) -> R<Option<Created>> {
-    Ok(
-        sqlx::query("SELECT note_id,revision FROM notes WHERE owner_id=$1 AND client_note_id=$2")
+async fn note_auto_sync(store: &Store, owner: &str, note_id: &str) -> R<bool> {
+    let value: i64 =
+        sqlx::query("SELECT auto_sync_enabled FROM notes WHERE note_id=$1 AND owner_id=$2")
+            .bind(note_id)
             .bind(owner)
-            .bind(client_note_id)
-            .fetch_optional(&store.db)
+            .fetch_one(&store.db)
             .await?
-            .map(|r| {
-                let revision: i64 = r.get("revision");
-                Created {
-                    created: false,
-                    revision,
-                    body: json!({
-                        "note_id": r.get::<String, _>("note_id"),
-                        "client_note_id": client_note_id,
-                        "revision": revision,
-                        "created": false,
-                    }),
-                }
-            }),
+            .get("auto_sync_enabled");
+    Ok(value != 0)
+}
+
+async fn existing(store: &Store, owner: &str, client_note_id: &str) -> R<Option<Created>> {
+    Ok(sqlx::query(
+        "SELECT note_id,revision,auto_sync_enabled FROM notes WHERE owner_id=$1 AND client_note_id=$2",
     )
+    .bind(owner)
+    .bind(client_note_id)
+    .fetch_optional(&store.db)
+    .await?
+    .map(|r| {
+        let revision: i64 = r.get("revision");
+        let auto_sync_enabled = r.get::<i64, _>("auto_sync_enabled") != 0;
+        Created {
+            created: false,
+            revision,
+            body: json!({
+                "note_id": r.get::<String, _>("note_id"),
+                "client_note_id": client_note_id,
+                "revision": revision,
+                "created": false,
+                "auto_sync_enabled": auto_sync_enabled,
+            }),
+        }
+    }))
 }
 
 /// Create a private working copy for the caller. The first create binds the note
@@ -678,9 +692,15 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<Created> {
             "project_ids",
             "study_source_note_id",
             "provenance",
+            "auto_sync_enabled",
         ],
         "",
     )?;
+    let auto_sync_enabled = match body.get("auto_sync_enabled") {
+        None => false,
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(_) => return Err(wrong_type("auto_sync_enabled")),
+    };
     let client_note_id = body
         .get("client_note_id")
         .and_then(Value::as_str)
@@ -811,6 +831,15 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<Created> {
     };
     match note_saves::save(store, &request).await {
         Ok(result) => {
+            if auto_sync_enabled {
+                sqlx::query(
+                    "UPDATE notes SET auto_sync_enabled=1 WHERE note_id=$1 AND owner_id=$2",
+                )
+                .bind(&result.note_id)
+                .bind(owner)
+                .execute(&store.db)
+                .await?;
+            }
             if let Some((source_id, title, author_id, author_name)) = &study_source {
                 sqlx::query(
                     "INSERT INTO note_study_sources(note_id,source_note_id,source_title,source_author_id,source_author_name,created_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(note_id) DO NOTHING",
@@ -825,6 +854,7 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<Created> {
                 .await?;
             }
             let study_source = study_source_json(store, &result.note_id).await?;
+            let current_auto_sync = note_auto_sync(store, owner, &result.note_id).await?;
             Ok(Created {
                 created: true,
                 revision: result.revision,
@@ -833,6 +863,7 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<Created> {
                     out["client_note_id"] = json!(client_note_id);
                     out["created"] = json!(true);
                     out["study_source"] = study_source;
+                    out["auto_sync_enabled"] = json!(current_auto_sync);
                     out
                 },
             })
@@ -930,7 +961,10 @@ pub async fn replace(
         metadata: meta,
     };
     let result = note_saves::save(store, &request).await?;
-    Ok((save_body(&result), result.revision))
+    let auto_sync_enabled = note_auto_sync(store, owner, note_id).await?;
+    let mut out = save_body(&result);
+    out["auto_sync_enabled"] = json!(auto_sync_enabled);
+    Ok((out, result.revision))
 }
 
 /// Apply validated changes: `{"original"?: editor operation, "metadata"?: {..}}`.
@@ -983,7 +1017,53 @@ pub async fn patch(
         metadata: meta,
     };
     let result = note_saves::save(store, &request).await?;
-    Ok((save_body(&result), result.revision))
+    let auto_sync_enabled = note_auto_sync(store, owner, note_id).await?;
+    let mut out = save_body(&result);
+    out["auto_sync_enabled"] = json!(auto_sync_enabled);
+    Ok((out, result.revision))
+}
+
+/// Parse `{"auto_sync_enabled": true | false}` for `PATCH /me/notes/{note_id}/auto-sync`.
+pub fn parse_auto_sync_body(raw: &[u8]) -> R<bool> {
+    let body = parse_body(raw)?;
+    allow(&body, &["auto_sync_enabled"], "")?;
+    match body.get("auto_sync_enabled") {
+        Some(Value::Bool(enabled)) => Ok(*enabled),
+        None => Err(NoteError::invalid(
+            "missing_field",
+            "A required field is missing: auto_sync_enabled",
+        )),
+        Some(_) => Err(wrong_type("auto_sync_enabled")),
+    }
+}
+
+/// Toggle per-note `auto_sync_enabled` for the owner without touching `revision` or `updated_at`.
+pub async fn set_auto_sync(store: &Store, owner: &str, note_id: &str, enabled: bool) -> R<Value> {
+    let mut tx = store.db.begin().await?;
+    let flag: i32 = i32::from(enabled);
+    let updated =
+        sqlx::query("UPDATE notes SET auto_sync_enabled=$1 WHERE note_id=$2 AND owner_id=$3")
+            .bind(flag)
+            .bind(note_id)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if updated != 1 {
+        return Err(NoteError::not_found());
+    }
+    let revision: i64 = sqlx::query("SELECT revision FROM notes WHERE note_id=$1 AND owner_id=$2")
+        .bind(note_id)
+        .bind(owner)
+        .fetch_one(&mut *tx)
+        .await?
+        .get("revision");
+    tx.commit().await?;
+    Ok(json!({
+        "note_id": note_id,
+        "auto_sync_enabled": enabled,
+        "revision": revision,
+    }))
 }
 
 /// Delete the cloud working copy with its revisions, publication, memberships,
