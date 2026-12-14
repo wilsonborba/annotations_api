@@ -2909,3 +2909,292 @@ async fn csv_table_column_widths_and_row_heights_round_trip_through_post_put_pat
     assert_eq!(invalid.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(invalid.body["code"], "out_of_range");
 }
+
+#[tokio::test]
+async fn note_auto_sync_flag_toggles_without_revision_conflict_and_preserves_across_writes() {
+    let (_store, router) = setup().await;
+
+    // 1. Default auto_sync_enabled is false on POST, GET detail, and GET list.
+    let created = create(
+        &router,
+        A,
+        json!({
+            "client_note_id": "auto-sync-default-1",
+            "metadata": {"title": "Auto Sync Note"},
+            "representations": {"original": {"document": original(40)}}
+        }),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.body["auto_sync_enabled"], false);
+    let note_id = created.body["note_id"].as_str().unwrap().to_string();
+    let uri = format!("/me/notes/{note_id}");
+    let toggle_uri = format!("/me/notes/{note_id}/auto-sync");
+
+    let initial_detail = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(initial_detail.status, StatusCode::OK);
+    assert_eq!(initial_detail.body["auto_sync_enabled"], false);
+    assert_eq!(initial_detail.body["revision"], 1);
+    let initial_updated_at = initial_detail.body["updated_at"].as_i64().unwrap();
+
+    let initial_list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    assert_eq!(initial_list.body["items"][0]["auto_sync_enabled"], false);
+
+    // 2. PATCH /me/notes/{id}/auto-sync toggles true -> false -> true without If-Match or revision bump.
+    for expected in [true, false, true] {
+        let toggled = call(
+            &router,
+            "PATCH",
+            &toggle_uri,
+            Some(A),
+            &[],
+            Some(json!({"auto_sync_enabled": expected})),
+        )
+        .await;
+        assert_eq!(toggled.status, StatusCode::OK, "{}", toggled.body);
+        assert_eq!(toggled.body["note_id"], note_id);
+        assert_eq!(toggled.body["auto_sync_enabled"], expected);
+        assert_eq!(toggled.body["revision"], 1);
+    }
+
+    let after_toggle = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(after_toggle.body["auto_sync_enabled"], true);
+    assert_eq!(after_toggle.body["revision"], 1);
+    assert_eq!(
+        after_toggle.body["updated_at"].as_i64().unwrap(),
+        initial_updated_at
+    );
+
+    let list_after_toggle = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    assert_eq!(
+        list_after_toggle.body["items"][0]["auto_sync_enabled"],
+        true
+    );
+
+    // Non-owner toggle is rejected with 404; invalid payloads are rejected with 422.
+    let foreign = call(
+        &router,
+        "PATCH",
+        &toggle_uri,
+        Some(B),
+        &[],
+        Some(json!({"auto_sync_enabled": false})),
+    )
+    .await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND);
+
+    for (bad_body, expected_code) in [
+        (json!({}), "missing_field"),
+        (json!({"auto_sync_enabled": "yes"}), "invalid_type"),
+        (json!({"auto_sync_enabled": 1}), "invalid_type"),
+        (
+            json!({"auto_sync_enabled": true, "owner_id": B}),
+            "unknown_field",
+        ),
+    ] {
+        let bad = call(&router, "PATCH", &toggle_uri, Some(A), &[], Some(bad_body)).await;
+        assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(bad.body["code"], expected_code);
+    }
+
+    // 3. PUT and PATCH with the original revision (If-Match: "1") succeed (no 409) and preserve auto_sync_enabled.
+    let put = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"1\"")],
+        Some(json!({
+            "representation": "original",
+            "document": original(104)
+        })),
+    )
+    .await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+    assert_eq!(put.body["revision"], 2);
+    assert_eq!(put.body["auto_sync_enabled"], true);
+
+    let patch = call(
+        &router,
+        "PATCH",
+        &uri,
+        Some(A),
+        &[("if-match", "\"2\"")],
+        Some(json!({"metadata": {"title": "Still Auto Synced"}})),
+    )
+    .await;
+    assert_eq!(patch.status, StatusCode::OK, "{}", patch.body);
+    assert_eq!(patch.body["revision"], 3);
+    assert_eq!(patch.body["auto_sync_enabled"], true);
+
+    // 4. Optional auto_sync_enabled=true on POST /me/notes initializes enabled immediately.
+    let created_enabled = create(
+        &router,
+        A,
+        json!({
+            "client_note_id": "auto-sync-enabled-create",
+            "auto_sync_enabled": true,
+            "representations": {"typed": {"document": typed("Auto synced from start")}}
+        }),
+    )
+    .await;
+    assert_eq!(
+        created_enabled.status,
+        StatusCode::CREATED,
+        "{}",
+        created_enabled.body
+    );
+    assert_eq!(created_enabled.body["auto_sync_enabled"], true);
+    let enabled_id = created_enabled.body["note_id"].as_str().unwrap();
+    let enabled_detail = call(
+        &router,
+        "GET",
+        &format!("/me/notes/{enabled_id}"),
+        Some(A),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(enabled_detail.body["auto_sync_enabled"], true);
+
+    // Invalid auto_sync_enabled type on POST is rejected with 422.
+    let bad_create = create(
+        &router,
+        A,
+        json!({
+            "client_note_id": "auto-sync-bad-create",
+            "auto_sync_enabled": "true",
+            "representations": {"typed": {"document": typed("Invalid")}}
+        }),
+    )
+    .await;
+    assert_eq!(bad_create.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bad_create.body["code"], "invalid_type");
+}
+
+#[tokio::test]
+async fn delete_note_succeeds_cleanly_with_auto_sync_provenance_tags_projects_publication_files_and_revisions()
+ {
+    let (store, router) = setup().await;
+    sqlx::raw_sql(&format!(
+        "INSERT INTO owners(id,display_name) VALUES('{A}','Owner A');
+         INSERT INTO files(file_id,owner_id,fsm_reference,sha256,size_bytes,content_type,purpose,status,created_at,updated_at)
+         VALUES('del-img-1','{A}','fsm-del-1','{}',16,'image/png','attachment','ready',1,1);
+         INSERT INTO projects(project_id,owner_id,name,normalized_name,created_at,updated_at)
+         VALUES('del-proj-1','{A}','Research','research',1,1);",
+        "b".repeat(64)
+    ))
+    .execute(&store.db)
+    .await
+    .unwrap();
+
+    // Create a note with auto_sync_enabled, provenance, tags, project membership, and a file attachment.
+    let created = create(
+        &router,
+        A,
+        json!({
+            "client_note_id": "full-delete-note-1",
+            "auto_sync_enabled": true,
+            "metadata": {"title": "Complete Note", "tags": ["Biology", "Notes"]},
+            "project_ids": ["del-proj-1"],
+            "provenance": {
+                "origin": {"at_ms": 1796119200000_i64, "platform": "linux", "actor_id": A},
+                "last_content_edit": {"at_ms": 1796119200000_i64, "platform": "linux", "actor_id": A}
+            },
+            "representations": {"original": {"document": with_image("del-img-1")}}
+        }),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let note_id = created.body["note_id"].as_str().unwrap().to_string();
+    let uri = format!("/me/notes/{note_id}");
+
+    // Add a second revision via PUT with provenance and metadata so multiple note_save_operations & revisions exist.
+    let updated = call(
+        &router,
+        "PUT",
+        &uri,
+        Some(A),
+        &[("if-match", "\"1\""), ("idempotency-key", "del-put-op")],
+        Some(json!({
+            "representation": "original",
+            "document": original(104),
+            "metadata": {"title": "Updated Before Delete"},
+            "provenance": {
+                "last_content_edit": {"at_ms": 1796205600000_i64, "platform": "android", "actor_id": A}
+            }
+        })),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    assert_eq!(updated.body["revision"], 2);
+    assert_eq!(updated.body["auto_sync_enabled"], true);
+
+    // Publish revision 1 (which references del-img-1) while revision 2 is current, so
+    // note_publications, note_published_representations, note_publication_titles,
+    // note_publication_tags, and note_search rows all exist simultaneously.
+    let rev1_id = created.body["revisions"][0]["revision_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let published = call(
+        &router,
+        "PUT",
+        &format!("{uri}/publication"),
+        Some(A),
+        &[("if-match", "\"0\"")],
+        Some(json!({
+            "representations": {"original": rev1_id},
+            "language": "en"
+        })),
+    )
+    .await;
+    assert_eq!(published.status, StatusCode::OK, "{}", published.body);
+
+    // Confirm related rows exist before deletion.
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM note_provenance").await,
+        1
+    );
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM note_tags").await, 2);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM project_notes").await, 1);
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM note_publications").await,
+        1
+    );
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM note_revisions").await,
+        2
+    );
+
+    // DELETE /me/notes/{id} removes everything cleanly with zero FK or constraint errors.
+    let deleted = call(
+        &router,
+        "DELETE",
+        &uri,
+        Some(A),
+        &[("if-match", "\"2\"")],
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+
+    // Subsequent GET returns 404 and dependent rows are cleaned up.
+    let after_get = call(&router, "GET", &uri, Some(A), &[], None).await;
+    assert_eq!(after_get.status, StatusCode::NOT_FOUND);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM notes").await, 0);
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM note_provenance").await,
+        0
+    );
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM note_tags").await, 0);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM project_notes").await, 0);
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM note_publications").await,
+        0
+    );
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM note_revisions").await,
+        0
+    );
+}
