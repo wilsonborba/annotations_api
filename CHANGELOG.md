@@ -1,3 +1,9 @@
+## 2.8.1
+
+- Add idempotent migration `031_v2_note_auto_sync.sql` (`notes.auto_sync_enabled`, default `0`) to persist cross-device per-note auto-sync preference.
+- Expose `auto_sync_enabled` on `GET /me/notes`, `GET /me/notes/{note_id}`, `POST /me/notes` (optional boolean input defaulting to `false`), `PUT /me/notes/{note_id}`, and `PATCH /me/notes/{note_id}`, and add `PATCH /me/notes/{note_id}/auto-sync` to toggle the flag without `If-Match` or incrementing `revision` or `updated_at`.
+- Verify clean `DELETE /me/notes/{note_id}` cascade behavior across auto-sync, provenance, tags, projects, publications, files, save operations, and revisions.
+
 ## 2.8.0
 
 - Expand `/me/tasks` workflow statuses to four canonical values (`open`, `in_progress`, `completed`, `cancelled`, plus input alias `canceled`), with idempotent migration `030_v2_task_container_states.sql` and automatic lazy state backfill for existing owner containers.
