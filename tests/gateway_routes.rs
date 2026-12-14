@@ -81,6 +81,7 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/me/notes/{note_id}", Access::Session),
     ("PUT", "/me/notes/{note_id}", Access::Session),
     ("PATCH", "/me/notes/{note_id}", Access::Session),
+    ("PATCH", "/me/notes/{note_id}/auto-sync", Access::Session),
     ("DELETE", "/me/notes/{note_id}", Access::Session),
     ("GET", "/me/notes/{note_id}/publication", Access::Session),
     ("PUT", "/me/notes/{note_id}/publication", Access::Session),
