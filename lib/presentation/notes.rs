@@ -13,7 +13,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use flate2::read::GzDecoder;
 use serde_json::Value;
@@ -32,6 +32,7 @@ pub fn routes() -> Router<App> {
             "/me/notes/{note_id}",
             get(detail).put(replace).patch(change).delete(remove),
         )
+        .route("/me/notes/{note_id}/auto-sync", patch(set_auto_sync))
         .route("/me/notes/{note_id}/reports", post(register_report_ref))
         .route(
             "/me/notes/{note_id}/reports/delete-preview",
@@ -294,6 +295,18 @@ async fn change(
     )
     .await?;
     Ok(tagged(StatusCode::OK, saved, revision))
+}
+
+async fn set_auto_sync(
+    State(app): State<App>,
+    Owner(owner): Owner,
+    Path(note_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, NoteError> {
+    let enabled = notes::parse_auto_sync_body(&body)?;
+    Ok(Json(
+        notes::set_auto_sync(&app.store, &owner, &note_id, enabled).await?,
+    ))
 }
 
 #[derive(serde::Deserialize)]

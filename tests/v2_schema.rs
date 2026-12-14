@@ -102,6 +102,7 @@ async fn migrations_apply_on_clean_database_and_rerun_safely() {
             .filter(|l| {
                 !l.starts_with("ALTER TABLE files ADD COLUMN ")
                     && !l.starts_with("ALTER TABLE owner_plane_containers ADD COLUMN ")
+                    && !l.starts_with("ALTER TABLE notes ADD COLUMN ")
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -128,6 +129,11 @@ async fn migrations_apply_on_clean_database_and_rerun_safely() {
     assert!(
         include_str!("../migrations/030_v2_task_container_states.sql").contains(
             "ALTER TABLE owner_plane_containers ADD COLUMN IF NOT EXISTS cancelled_state_id"
+        )
+    );
+    assert!(
+        include_str!("../migrations/031_v2_note_auto_sync.sql").contains(
+            "ALTER TABLE notes ADD COLUMN IF NOT EXISTS auto_sync_enabled INTEGER NOT NULL DEFAULT 0 CHECK (auto_sync_enabled IN (0, 1))"
         )
     );
     for table in V2_TABLES {
