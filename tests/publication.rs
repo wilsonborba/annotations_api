@@ -1,4 +1,4 @@
-//! Note publication (`/me/notes/{note_id}/publication`) and the public projection.
+//! Note publication (`/notes/{note_id}/publication`) and the public projection.
 //! SQLite stands in for PostgreSQL and the in-memory document store for CouchDB.
 use annotations_api::{
     dal::{Store, documents::Documents},
@@ -110,7 +110,7 @@ async fn note_with_both(router: &Router, client: &str) -> (String, String, Strin
     let r = call(
         router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(A),
         None,
         Some(json!({
@@ -143,7 +143,7 @@ async fn save(
     let r = call(
         router,
         "PUT",
-        &format!("/me/notes/{note_id}"),
+        &format!("/notes/{note_id}"),
         Some(A),
         Some(&revision.to_string()),
         Some(json!({"representation": representation, "document": doc})),
@@ -160,7 +160,7 @@ async fn publish(router: &Router, note_id: &str, if_match: &str, reps: Value) ->
     call(
         router,
         "PUT",
-        &format!("/me/notes/{note_id}/publication"),
+        &format!("/notes/{note_id}/publication"),
         Some(A),
         Some(if_match),
         Some(json!({"language": "en", "representations": reps})),
@@ -186,7 +186,7 @@ async fn public(store: &Store, note_id: &str) -> Value {
 async fn original_only_typed_only_and_both_work_and_both_can_switch_to_one() {
     let (store, router) = setup().await;
     let (note, o1, t1) = note_with_both(&router, "n1").await;
-    let uri = format!("/me/notes/{note}/publication");
+    let uri = format!("/notes/{note}/publication");
 
     let never = call(&router, "GET", &uri, Some(A), None, None).await;
     assert_eq!(never.status, StatusCode::OK);
@@ -287,7 +287,7 @@ async fn working_copy_saves_never_change_the_publication() {
     let meta = call(
         &router,
         "PATCH",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         Some(A),
         Some("3"),
         Some(json!({"metadata": {"title": "UNPUBLISHED title"}})),
@@ -302,7 +302,7 @@ async fn working_copy_saves_never_change_the_publication() {
     let owner = call(
         &router,
         "GET",
-        &format!("/me/notes/{note}/publication"),
+        &format!("/notes/{note}/publication"),
         Some(A),
         None,
         None,
@@ -316,7 +316,7 @@ async fn working_copy_saves_never_change_the_publication() {
     let detail = call(
         &router,
         "GET",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         Some(A),
         None,
         None,
@@ -341,7 +341,7 @@ async fn working_copy_saves_never_change_the_publication() {
 async fn publish_checks_owner_revisions_and_request_fields() {
     let (store, router) = setup().await;
     let (note, o1, t1) = note_with_both(&router, "n1").await;
-    let uri = format!("/me/notes/{note}/publication");
+    let uri = format!("/notes/{note}/publication");
     let body = json!({"language": "en", "representations": {"original": o1}});
 
     let anonymous = call(&router, "PUT", &uri, None, Some("0"), Some(body.clone())).await;
@@ -476,7 +476,7 @@ async fn stale_flag_appears_only_when_published_typed_uses_an_older_published_or
     let owner = call(
         &router,
         "GET",
-        &format!("/me/notes/{note}/publication"),
+        &format!("/notes/{note}/publication"),
         Some(A),
         None,
         None,
@@ -562,7 +562,7 @@ async fn public_read_of_a_note_with_a_private_reports_embed_has_no_private_data(
     let r = call(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(A),
         None,
         Some(json!({
@@ -596,7 +596,7 @@ async fn public_read_of_a_note_with_a_private_reports_embed_has_no_private_data(
     let meta = call(
         &router,
         "PATCH",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         Some(A),
         Some("1"),
         Some(json!({"metadata": {"title": "Private working title"}})),
@@ -728,7 +728,7 @@ fn public_document_keeps_other_items_unchanged() {
 async fn unpublish_keeps_the_working_copy_and_the_sync_feed() {
     let (store, router) = setup().await;
     let (note, o1, t1) = note_with_both(&router, "n1").await;
-    let uri = format!("/me/notes/{note}/publication");
+    let uri = format!("/notes/{note}/publication");
     let r = publish(&router, &note, "0", json!({"original": o1, "typed": t1})).await;
     assert_eq!(r.status, StatusCode::OK);
     let revisions = count(&store, "SELECT COUNT(*) FROM note_revisions").await;
@@ -759,7 +759,7 @@ async fn unpublish_keeps_the_working_copy_and_the_sync_feed() {
     let detail = call(
         &router,
         "GET",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         Some(A),
         None,
         None,
@@ -787,15 +787,7 @@ async fn unpublish_keeps_the_working_copy_and_the_sync_feed() {
     assert_eq!(state.body["title"], Value::Null);
 
     // The sync feed keeps the note: no delete notice, only upserts.
-    let feed = call(
-        &router,
-        "GET",
-        "/me/notes?sync_cursor=0",
-        Some(A),
-        None,
-        None,
-    )
-    .await;
+    let feed = call(&router, "GET", "/notes?sync_cursor=0", Some(A), None, None).await;
     let changes = feed.body["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 3, "create, publish, unpublish");
     assert!(
@@ -803,7 +795,7 @@ async fn unpublish_keeps_the_working_copy_and_the_sync_feed() {
             .iter()
             .all(|c| c["change"] == "upsert" && c["note_id"] == note.as_str())
     );
-    let listed = call(&router, "GET", "/me/notes", Some(A), None, None).await;
+    let listed = call(&router, "GET", "/notes", Some(A), None, None).await;
     assert_eq!(listed.body["items"][0]["note_id"], note.as_str());
 
     // Publish again from the kept revision counter.
@@ -815,7 +807,7 @@ async fn unpublish_keeps_the_working_copy_and_the_sync_feed() {
     let deleted = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         Some(A),
         Some("1"),
         None,
@@ -856,7 +848,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
         let r = call(
             &router,
             "POST",
-            "/me/notes",
+            "/notes",
             Some(B),
             None,
             Some(study_payload("s-fail", bad)),
@@ -872,7 +864,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let r = call(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(B),
         None,
         Some(study_payload("s-orig", &src_id)),
@@ -887,7 +879,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let created = call(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(B),
         None,
         Some(study_payload("s-ok", &src_id)),
@@ -905,7 +897,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let wc = call(
         &router,
         "GET",
-        &format!("/me/notes/{study_id}"),
+        &format!("/notes/{study_id}"),
         Some(B),
         None,
         None,
@@ -918,7 +910,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let pub_study = call(
         &router,
         "PUT",
-        &format!("/me/notes/{study_id}/publication"),
+        &format!("/notes/{study_id}/publication"),
         Some(B),
         Some("0"),
         Some(json!({"language": "en", "representations": {"original": study_orig_rev}})),
@@ -928,7 +920,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let public_view = call(
         &router,
         "GET",
-        &format!("/notes/{study_id}"),
+        &format!("/public/notes/{study_id}"),
         None,
         None,
         None,
@@ -941,7 +933,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let unpub = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{src_id}/publication"),
+        &format!("/notes/{src_id}/publication"),
         Some(A),
         Some("2"),
         None,
@@ -951,7 +943,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let public_after_unpub = call(
         &router,
         "GET",
-        &format!("/notes/{study_id}"),
+        &format!("/public/notes/{study_id}"),
         None,
         None,
         None,
@@ -963,7 +955,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let wc_after_unpub = call(
         &router,
         "GET",
-        &format!("/me/notes/{study_id}"),
+        &format!("/notes/{study_id}"),
         Some(B),
         None,
         None,
@@ -978,7 +970,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let del_src = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{src_id}"),
+        &format!("/notes/{src_id}"),
         Some(A),
         Some("1"),
         None,
@@ -988,7 +980,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let wc_after_del = call(
         &router,
         "GET",
-        &format!("/me/notes/{study_id}"),
+        &format!("/notes/{study_id}"),
         Some(B),
         None,
         None,
@@ -999,7 +991,7 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
     let public_after_del = call(
         &router,
         "GET",
-        &format!("/notes/{study_id}"),
+        &format!("/public/notes/{study_id}"),
         None,
         None,
         None,

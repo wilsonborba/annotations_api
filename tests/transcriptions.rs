@@ -97,7 +97,7 @@ async fn download(router: &Router, owner: &str, version: &str) -> String {
     let r = call(
         router,
         "POST",
-        "/me/model_downloads",
+        "/model_downloads",
         Some(owner),
         None,
         Some(json!({"model_version": version, "platform": "linux"})),
@@ -145,7 +145,7 @@ async fn create(router: &Router, owner: &str, body: Value) -> Reply {
     call(
         router,
         "POST",
-        "/me/transcriptions",
+        "/transcriptions",
         Some(owner),
         None,
         Some(body),
@@ -156,7 +156,7 @@ async fn submit(router: &Router, owner: &str, run_id: &str, body: Value) -> Repl
     call(
         router,
         "PUT",
-        &format!("/me/transcriptions/{run_id}/result"),
+        &format!("/transcriptions/{run_id}/result"),
         Some(owner),
         None,
         Some(body),
@@ -168,7 +168,7 @@ async fn note(router: &Router, client: &str) -> (String, String) {
     let r = call(
         router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(A),
         None,
         Some(
@@ -191,7 +191,7 @@ async fn save(router: &Router, note_id: &str, revision: i64, body: Value) -> Rep
     call(
         router,
         "PUT",
-        &format!("/me/notes/{note_id}"),
+        &format!("/notes/{note_id}"),
         Some(A),
         Some(&revision.to_string()),
         Some(body),
@@ -203,11 +203,11 @@ async fn save(router: &Router, note_id: &str, revision: i64, body: Value) -> Rep
 async fn anonymous_calls_get_401_on_every_route() {
     let (_, router) = setup().await;
     for (method, uri) in [
-        ("POST", "/me/transcriptions"),
-        ("GET", "/me/transcriptions/r1"),
-        ("GET", "/me/transcriptions/r1/events"),
-        ("PUT", "/me/transcriptions/r1/result"),
-        ("DELETE", "/me/transcriptions/r1/execution"),
+        ("POST", "/transcriptions"),
+        ("GET", "/transcriptions/r1"),
+        ("GET", "/transcriptions/r1/events"),
+        ("PUT", "/transcriptions/r1/result"),
+        ("DELETE", "/transcriptions/r1/execution"),
     ] {
         let body = (method == "POST" || method == "PUT").then(|| json!({}));
         let r = call(&router, method, uri, None, None, body).await;
@@ -284,7 +284,7 @@ async fn local_run_is_created_once_and_read_only_by_its_owner() {
     let again = create(&router, A, body).await;
     assert_eq!(again.status, StatusCode::OK);
     assert_eq!(again.body["run_id"], run_id.as_str());
-    let uri = format!("/me/transcriptions/{run_id}");
+    let uri = format!("/transcriptions/{run_id}");
     assert_eq!(
         call(&router, "GET", &uri, Some(A), None, None).await.status,
         StatusCode::OK
@@ -450,7 +450,7 @@ async fn stale_source_result_is_marked_stale_and_never_applied_over_newer_work()
     let note = call(
         &router,
         "GET",
-        &format!("/me/notes/{note_id}?view=typed"),
+        &format!("/notes/{note_id}?view=typed"),
         Some(A),
         None,
         None,
@@ -521,7 +521,7 @@ async fn accepted_typed_revision_records_the_source_and_public_read_shows_earlie
             call(
                 &router,
                 "PUT",
-                &format!("/me/notes/{note_id}/publication"),
+                &format!("/notes/{note_id}/publication"),
                 Some(A),
                 Some(if_match),
                 Some(json!({"language": "en", "representations": reps})),
@@ -580,7 +580,7 @@ async fn cancel_stops_unfinished_runs_and_keeps_data_and_completed_drafts() {
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     assert_eq!(r.body["inputs"]["file_refs"], json!(["f1"]));
     let run_id = r.body["run_id"].as_str().unwrap().to_string();
-    let uri = format!("/me/transcriptions/{run_id}/execution");
+    let uri = format!("/transcriptions/{run_id}/execution");
     let r = call(&router, "DELETE", &uri, Some(A), None, None).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["status"], "cancelled");
@@ -589,7 +589,7 @@ async fn cancel_stops_unfinished_runs_and_keeps_data_and_completed_drafts() {
     let ink_doc = format!("transcription-ink-{run_id}");
     assert!(store.docs.get(&ink_doc).await.is_ok());
     assert_eq!(r.body["inputs"]["file_refs"], json!(["f1"]));
-    let r = call(&router, "DELETE", "/me/files/f1", Some(A), None, None).await;
+    let r = call(&router, "DELETE", "/files/f1", Some(A), None, None).await;
     assert_ne!(r.status, StatusCode::NO_CONTENT);
     // A cancelled run takes no result; a second cancel changes nothing.
     let r = submit(
@@ -611,7 +611,7 @@ async fn cancel_stops_unfinished_runs_and_keeps_data_and_completed_drafts() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/transcriptions/{done}/execution"),
+        &format!("/transcriptions/{done}/execution"),
         Some(A),
         None,
         None,
@@ -641,7 +641,7 @@ async fn event_stream_resumes_after_the_cursor_without_duplicates() {
     let r = create(&router, A, local_run(&alice, source.clone())).await;
     let run_id = r.body["run_id"].as_str().unwrap().to_string();
     submit(&router, A, &run_id, result("e1", source, "x")).await;
-    let uri = format!("/me/transcriptions/{run_id}/events");
+    let uri = format!("/transcriptions/{run_id}/events");
     let r = call(&router, "GET", &uri, Some(A), None, None).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.headers["content-type"], "text/event-stream");
@@ -694,7 +694,7 @@ async fn event_stream_resumes_after_the_cursor_without_duplicates() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/me/transcriptions/{live}/events?after=1"))
+                .uri(format!("/transcriptions/{live}/events?after=1"))
                 .header("x-uuid", A)
                 .body(Body::empty())
                 .unwrap(),
@@ -836,7 +836,7 @@ async fn cloud_runtime_checks_cloud_capability_and_enforces_account_concurrency_
     let cancelled = call(
         &router,
         "DELETE",
-        &format!("/me/transcriptions/{}/execution", run_ids[0]),
+        &format!("/transcriptions/{}/execution", run_ids[0]),
         Some(A),
         None,
         None,
@@ -919,7 +919,7 @@ async fn paddle_cloud_runtime_rejects_missing_or_corrupt_fsm_archive_without_com
         let cur = call(
             &router,
             "GET",
-            &format!("/me/transcriptions/{run_id}"),
+            &format!("/transcriptions/{run_id}"),
             Some(A),
             None,
             None,
@@ -931,7 +931,7 @@ async fn paddle_cloud_runtime_rejects_missing_or_corrupt_fsm_archive_without_com
             let events = call(
                 &router,
                 "GET",
-                &format!("/me/transcriptions/{run_id}/events"),
+                &format!("/transcriptions/{run_id}/events"),
                 Some(A),
                 None,
                 None,

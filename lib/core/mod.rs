@@ -81,7 +81,7 @@ pub const SAVE_SETTINGS: SaveSettings = SaveSettings {
     max_attempts: 5,
     revision_retention_seconds: 86_400,
 };
-/// Limits of the owner note API (`/me/notes`).
+/// Limits of the owner note API (`/notes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoteApiLimits {
     /// Characters in a note title.
@@ -128,7 +128,7 @@ pub const DISCOVERY_LIMITS: DiscoveryLimits = DiscoveryLimits {
     max_term_chars: 100,
     max_terms: 20_000,
 };
-/// Limits of owner managed files (`/me/files`). Each purpose has its own byte limit.
+/// Limits of owner managed files (`/files`). Each purpose has its own byte limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileLimits {
     /// Note attachments: images on paper, file cards and previews.
@@ -168,7 +168,7 @@ pub const FILE_SETTINGS: FileSettings = FileSettings {
     max_attempts: 5,
     retry_seconds: 30,
 };
-/// Bounds of transcription runs (`/me/transcriptions`).
+/// Bounds of transcription runs (`/transcriptions`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TranscriptionLimits {
     /// Managed transcription files that one run names.
@@ -193,7 +193,7 @@ pub const TRANSCRIPTION_LIMITS: TranscriptionLimits = TranscriptionLimits {
     max_cloud_concurrent: 2,
     max_cloud_workers: 2,
 };
-/// Bounds of correction feedback (`POST /me/transcriptions/{run_id}/feedback`) and of
+/// Bounds of correction feedback (`POST /transcriptions/{run_id}/feedback`) and of
 /// the training command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrainingLimits {

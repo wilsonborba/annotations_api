@@ -121,7 +121,7 @@ async fn completed_run(router: &Router, owner: &str, source: Value) -> String {
     let r = call(
         router,
         "POST",
-        "/me/model_downloads",
+        "/model_downloads",
         owner,
         json!({"model_version": "v1", "platform": "linux"}),
     )
@@ -137,13 +137,13 @@ async fn completed_run(router: &Router, owner: &str, source: Value) -> String {
         body[k] = v.clone();
         result[k] = v.clone();
     }
-    let r = call(router, "POST", "/me/transcriptions", owner, body).await;
+    let r = call(router, "POST", "/transcriptions", owner, body).await;
     assert!(r.status.is_success(), "{}", r.body);
     let run_id = r.body["run_id"].as_str().unwrap().to_string();
     let r = call(
         router,
         "PUT",
-        &format!("/me/transcriptions/{run_id}/result"),
+        &format!("/transcriptions/{run_id}/result"),
         owner,
         result,
     )
@@ -161,7 +161,7 @@ async fn feedback(router: &Router, owner: &str, run_id: &str, events: Vec<Value>
     call(
         router,
         "POST",
-        &format!("/me/transcriptions/{run_id}/feedback"),
+        &format!("/transcriptions/{run_id}/feedback"),
         owner,
         json!({"events": events}),
     )
@@ -224,7 +224,7 @@ async fn anonymous_feedback_gets_401() {
     let r = raw(
         &router,
         "POST",
-        "/me/transcriptions/r1/feedback",
+        "/transcriptions/r1/feedback",
         None,
         None,
         Some(json!({"events": [event("e1", "accepted", "hello")]}).to_string()),
@@ -257,7 +257,7 @@ async fn feedback_for_another_users_run_fails_and_stores_nothing() {
 async fn malformed_oversize_and_non_finite_payloads_are_rejected() {
     let (store, router) = setup().await;
     let run = completed_run(&router, A, json!({"source_hash": "h1"})).await;
-    let uri = format!("/me/transcriptions/{run}/feedback");
+    let uri = format!("/transcriptions/{run}/feedback");
     let send = |text: String| raw(&router, "POST", &uri, Some(A), None, Some(text));
 
     // Request level.
@@ -402,7 +402,7 @@ async fn feedback_needs_a_published_schema_and_a_completed_run() {
     let r = call(
         &router,
         "POST",
-        "/me/model_downloads",
+        "/model_downloads",
         A,
         json!({"model_version": "v1", "platform": "linux"}),
     )
@@ -411,7 +411,7 @@ async fn feedback_needs_a_published_schema_and_a_completed_run() {
     let r = call(
         &router,
         "POST",
-        "/me/transcriptions",
+        "/transcriptions",
         A,
         json!({"download_id": download, "model_version": "v1", "language": "en",
             "mode": "local", "ink": ink(), "source_hash": "h2"}),
@@ -587,7 +587,7 @@ async fn note_deletion_keeps_examples_and_remove_by_note_deletes_them() {
     let r = call(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         A,
         json!({"client_note_id": "n1", "main_representation": "original",
             "representations": {"original": {"document": {
@@ -609,7 +609,7 @@ async fn note_deletion_keeps_examples_and_remove_by_note_deletes_them() {
     let r = raw(
         &router,
         "DELETE",
-        &format!("/me/notes/{note_id}"),
+        &format!("/notes/{note_id}"),
         Some(A),
         Some("1"),
         None,
@@ -669,7 +669,7 @@ async fn remove_deletes_the_selected_examples_and_only_them() {
     let r = raw(
         &router,
         "GET",
-        &format!("/me/transcriptions/{a1}"),
+        &format!("/transcriptions/{a1}"),
         Some(A),
         None,
         None,
@@ -1037,7 +1037,7 @@ async fn multilingual_review_v2_keeps_run_provenance_and_translation_on_retry() 
     first["recognition_language"] = json!("th");
     first["translation_language"] = json!("pt-BR");
     first["translation"] = json!("Olá");
-    let path = format!("/me/transcriptions/{run}/feedback");
+    let path = format!("/transcriptions/{run}/feedback");
     let body = json!({"schema_version": 2, "events": [first.clone()]});
     let submitted = call(&router, "POST", &path, A, body.clone()).await;
     assert_eq!(submitted.status, StatusCode::CREATED, "{}", submitted.body);

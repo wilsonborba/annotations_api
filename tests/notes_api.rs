@@ -1,4 +1,4 @@
-//! Owner working-copy routes (`/me/notes`) through the HTTP router. SQLite stands in
+//! Owner working-copy routes (`/notes`) through the HTTP router. SQLite stands in
 //! for PostgreSQL and the in-memory document store for CouchDB.
 use annotations_api::{
     dal::{Store, documents::Documents},
@@ -117,7 +117,7 @@ fn typed(text: &str) -> Value {
 }
 
 async fn create(router: &Router, owner: &str, body: Value) -> Reply {
-    call(router, "POST", "/me/notes", Some(owner), &[], Some(body)).await
+    call(router, "POST", "/notes", Some(owner), &[], Some(body)).await
 }
 async fn create_original(router: &Router, owner: &str, client: &str, document: Value) -> String {
     let r = create(
@@ -207,7 +207,7 @@ async fn reports_references_round_trip_for_link_and_uploaded_snapshots() {
     let read = call(
         &router,
         "GET",
-        &format!("/me/notes/{note_id}"),
+        &format!("/notes/{note_id}"),
         Some(A),
         &[],
         None,
@@ -240,7 +240,7 @@ async fn typed_only_create_works_without_an_original_and_binds_the_account() {
     let note = call(
         &router,
         "GET",
-        &format!("/me/notes/{note_id}"),
+        &format!("/notes/{note_id}"),
         Some(A),
         &[],
         None,
@@ -258,7 +258,7 @@ async fn typed_only_create_works_without_an_original_and_binds_the_account() {
     let original_view = call(
         &router,
         "GET",
-        &format!("/me/notes/{note_id}?view=original"),
+        &format!("/notes/{note_id}?view=original"),
         Some(A),
         &[],
         None,
@@ -282,7 +282,7 @@ async fn typed_only_create_works_without_an_original_and_binds_the_account() {
 async fn two_devices_patch_with_the_same_revision_one_wins_one_gets_409() {
     let (store, router) = setup().await;
     let note_id = create_original(&router, A, "n1", original(40)).await;
-    let uri = format!("/me/notes/{note_id}");
+    let uri = format!("/notes/{note_id}");
     let device_one = json!({"original": {"op": "update", "id": "t1", "changes": {"x": 104}}});
     let device_two = json!({"original": {"op": "update", "id": "t1", "changes": {"x": 496}}});
     let one = call(
@@ -342,7 +342,7 @@ async fn two_devices_patch_with_the_same_revision_one_wins_one_gets_409() {
 async fn another_account_gets_404_and_identity_comes_only_from_the_gateway() {
     let (store, router) = setup().await;
     let note_id = create_original(&router, A, "n1", original(40)).await;
-    let uri = format!("/me/notes/{note_id}");
+    let uri = format!("/notes/{note_id}");
     for (method, body) in [
         ("GET", None),
         (
@@ -357,21 +357,13 @@ async fn another_account_gets_404_and_identity_comes_only_from_the_gateway() {
         assert_eq!(r.body["code"], "not_found");
         assert!(!r.body.to_string().contains(A), "{method} leaks the owner");
     }
-    let list = call(&router, "GET", "/me/notes", Some(B), &[], None).await;
+    let list = call(&router, "GET", "/notes", Some(B), &[], None).await;
     assert_eq!(list.body["items"], json!([]));
-    let feed = call(
-        &router,
-        "GET",
-        "/me/notes?sync_cursor=0",
-        Some(B),
-        &[],
-        None,
-    )
-    .await;
+    let feed = call(&router, "GET", "/notes?sync_cursor=0", Some(B), &[], None).await;
     assert_eq!(feed.body["changes"], json!([]));
 
     // No gateway identity: no access.
-    let anonymous = call(&router, "GET", "/me/notes", None, &[], None).await;
+    let anonymous = call(&router, "GET", "/notes", None, &[], None).await;
     assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
     assert_eq!(anonymous.body["code"], "identity_required");
     // Owner fields in a body are refused, never used.
@@ -417,12 +409,12 @@ async fn sync_cursor_returns_creates_updates_and_deletes_in_order() {
     let first = create_original(&router, A, "n1", original(40)).await;
     let second = create_original(&router, A, "n2", original(40)).await;
     let _other = create_original(&router, B, "n1", original(40)).await;
-    let listed = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    let listed = call(&router, "GET", "/notes", Some(A), &[], None).await;
     let head = listed.body["sync_cursor"].as_str().unwrap().to_string();
     let patched = call(
         &router,
         "PATCH",
-        &format!("/me/notes/{first}"),
+        &format!("/notes/{first}"),
         Some(A),
         &[("if-match", "1")],
         Some(json!({"metadata": {"title": "Renamed"}})),
@@ -432,7 +424,7 @@ async fn sync_cursor_returns_creates_updates_and_deletes_in_order() {
     let deleted = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{second}"),
+        &format!("/notes/{second}"),
         Some(A),
         &[("if-match", "1")],
         None,
@@ -448,15 +440,7 @@ async fn sync_cursor_returns_creates_updates_and_deletes_in_order() {
         0
     );
 
-    let feed = call(
-        &router,
-        "GET",
-        "/me/notes?sync_cursor=0",
-        Some(A),
-        &[],
-        None,
-    )
-    .await;
+    let feed = call(&router, "GET", "/notes?sync_cursor=0", Some(A), &[], None).await;
     assert_eq!(feed.status, StatusCode::OK);
     let got: Vec<(String, String)> = feed.body["changes"]
         .as_array()
@@ -484,7 +468,7 @@ async fn sync_cursor_returns_creates_updates_and_deletes_in_order() {
     let since = call(
         &router,
         "GET",
-        &format!("/me/notes?sync_cursor={head}"),
+        &format!("/notes?sync_cursor={head}"),
         Some(A),
         &[],
         None,
@@ -502,7 +486,7 @@ async fn sync_cursor_returns_creates_updates_and_deletes_in_order() {
     let page = call(
         &router,
         "GET",
-        "/me/notes?sync_cursor=0&limit=2",
+        "/notes?sync_cursor=0&limit=2",
         Some(A),
         &[],
         None,
@@ -514,7 +498,7 @@ async fn sync_cursor_returns_creates_updates_and_deletes_in_order() {
     let rest = call(
         &router,
         "GET",
-        &format!("/me/notes?sync_cursor={next}&limit=2"),
+        &format!("/notes?sync_cursor={next}&limit=2"),
         Some(A),
         &[],
         None,
@@ -526,7 +510,7 @@ async fn sync_cursor_returns_creates_updates_and_deletes_in_order() {
     let empty = call(
         &router,
         "GET",
-        &format!("/me/notes?sync_cursor={end}"),
+        &format!("/notes?sync_cursor={end}"),
         Some(A),
         &[],
         None,
@@ -538,22 +522,14 @@ async fn sync_cursor_returns_creates_updates_and_deletes_in_order() {
     let bad = call(
         &router,
         "GET",
-        "/me/notes?sync_cursor=0&tag=x",
+        "/notes?sync_cursor=0&tag=x",
         Some(A),
         &[],
         None,
     )
     .await;
     assert_eq!(bad.body["code"], "sync_cursor_with_filters");
-    let bad = call(
-        &router,
-        "GET",
-        "/me/notes?sync_cursor=-1",
-        Some(A),
-        &[],
-        None,
-    )
-    .await;
+    let bad = call(&router, "GET", "/notes?sync_cursor=-1", Some(A), &[], None).await;
     assert_eq!(bad.body["code"], "invalid_sync_cursor");
 }
 
@@ -602,7 +578,7 @@ async fn delete_removes_the_working_copy_and_keeps_a_shared_file() {
     let detail = call(
         &router,
         "GET",
-        &format!("/me/notes/{gone}"),
+        &format!("/notes/{gone}"),
         Some(A),
         &[],
         None,
@@ -624,7 +600,7 @@ async fn delete_removes_the_working_copy_and_keeps_a_shared_file() {
     );
     assert_eq!(document_count(&store), 3);
 
-    let uri = format!("/me/notes/{gone}");
+    let uri = format!("/notes/{gone}");
     let invalid_cascade = call(
         &router,
         "DELETE",
@@ -695,7 +671,7 @@ async fn delete_removes_the_working_copy_and_keeps_a_shared_file() {
     let still = call(
         &router,
         "GET",
-        &format!("/me/notes/{kept}"),
+        &format!("/notes/{kept}"),
         Some(A),
         &[],
         None,
@@ -755,25 +731,25 @@ async fn list_filters_by_text_project_and_tag_with_cursor_pages() {
             .map(|i| i["title"].as_str().unwrap().to_string())
             .collect()
     };
-    let mut q = titles(&call(&router, "GET", "/me/notes?q=ALGEBRA", Some(A), &[], None).await);
+    let mut q = titles(&call(&router, "GET", "/notes?q=ALGEBRA", Some(A), &[], None).await);
     q.sort();
     assert_eq!(q, vec!["Algebra 100%", "Linear algebra"]);
     // LIKE wildcards in q are literal.
     assert_eq!(
-        titles(&call(&router, "GET", "/me/notes?q=100%25", Some(A), &[], None).await),
+        titles(&call(&router, "GET", "/notes?q=100%25", Some(A), &[], None).await),
         vec!["Algebra 100%"]
     );
     assert_eq!(
-        titles(&call(&router, "GET", "/me/notes?q=_", Some(A), &[], None).await),
+        titles(&call(&router, "GET", "/notes?q=_", Some(A), &[], None).await),
         Vec::<String>::new()
     );
-    let mut tag = titles(&call(&router, "GET", "/me/notes?tag=math", Some(A), &[], None).await);
+    let mut tag = titles(&call(&router, "GET", "/notes?tag=math", Some(A), &[], None).await);
     tag.sort();
     assert_eq!(tag, vec!["Algebra 100%", "Linear algebra"]);
     let project = call(
         &router,
         "GET",
-        "/me/notes?project_id=p1&tag=exam",
+        "/notes?project_id=p1&tag=exam",
         Some(A),
         &[],
         None,
@@ -795,7 +771,7 @@ async fn list_filters_by_text_project_and_tag_with_cursor_pages() {
 
     // Pages of one, newest change first, cover every note once.
     let mut seen = vec![];
-    let mut uri = "/me/notes?limit=1".to_string();
+    let mut uri = "/notes?limit=1".to_string();
     loop {
         let page = call(&router, "GET", &uri, Some(A), &[], None).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -803,7 +779,7 @@ async fn list_filters_by_text_project_and_tag_with_cursor_pages() {
             seen.push(item["note_id"].as_str().unwrap().to_string());
         }
         match page.body["next_cursor"].as_str() {
-            Some(c) => uri = format!("/me/notes?limit=1&cursor={c}"),
+            Some(c) => uri = format!("/notes?limit=1&cursor={c}"),
             None => break,
         }
     }
@@ -812,9 +788,9 @@ async fn list_filters_by_text_project_and_tag_with_cursor_pages() {
     assert_eq!(seen, ids);
 
     for (uri, code) in [
-        ("/me/notes?limit=0", "invalid_limit"),
-        ("/me/notes?limit=101", "invalid_limit"),
-        ("/me/notes?cursor=nonsense", "invalid_cursor"),
+        ("/notes?limit=0", "invalid_limit"),
+        ("/notes?limit=101", "invalid_limit"),
+        ("/notes?cursor=nonsense", "invalid_cursor"),
     ] {
         let r = call(&router, "GET", uri, Some(A), &[], None).await;
         assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
@@ -837,7 +813,7 @@ async fn list_filters_by_text_project_and_tag_with_cursor_pages() {
 async fn put_and_patch_use_validated_content_and_replay_by_idempotency_key() {
     let (store, router) = setup().await;
     let note_id = create_original(&router, A, "n1", original(40)).await;
-    let uri = format!("/me/notes/{note_id}");
+    let uri = format!("/notes/{note_id}");
 
     // PUT replaces one representation; adding Typed keeps the main representation.
     let put = call(
@@ -1002,7 +978,7 @@ async fn request_bodies_are_checked_before_any_write() {
     let raw = |body: &'static str| {
         Request::builder()
             .method("POST")
-            .uri("/me/notes")
+            .uri("/notes")
             .header("x-uuid", A)
             .header("content-type", "application/json")
             .body(Body::from(body))
@@ -1139,7 +1115,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let unconf = call(
         &router_unconfigured,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1164,7 +1140,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let stolen = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1180,7 +1156,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let foreign_owner = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(B),
         &[],
         Some(json!({
@@ -1196,7 +1172,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let ok = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1224,7 +1200,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let forged = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1246,7 +1222,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let bad_sel = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1266,7 +1242,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let bad_pages_cap = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1287,7 +1263,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let bad_config_lang = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1312,7 +1288,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let bad_config_count = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1337,7 +1313,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let bad_config_forged = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1365,7 +1341,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let stale_rev = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1387,7 +1363,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let wrong_rev_id = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1408,7 +1384,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let ok_with_config = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/certifications/prepared"),
+        &format!("/notes/{n1_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1480,7 +1456,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let mixed = call(
         &router,
         "POST",
-        &format!("/me/notes/{mixed_note_id}/certifications/prepared"),
+        &format!("/notes/{mixed_note_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1537,7 +1513,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let empty_extracted = call(
         &router,
         "POST",
-        &format!("/me/notes/{img_note_id}/certifications/prepared"),
+        &format!("/notes/{img_note_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1559,7 +1535,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let mixed_repeat = call(
         &router,
         "POST",
-        &format!("/me/notes/{mixed_note_id}/certifications/prepared"),
+        &format!("/notes/{mixed_note_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1628,7 +1604,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let mixed_c_study = call(
         &router,
         "POST",
-        &format!("/me/notes/{mixed_c_id}/certifications/prepared"),
+        &format!("/notes/{mixed_c_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1699,7 +1675,7 @@ async fn notes_prepared_certifications_handoff_uses_owned_files_and_service_key(
     let mixed_c2_study = call(
         &router,
         "POST",
-        &format!("/me/notes/{mixed_c2_id}/certifications/prepared"),
+        &format!("/notes/{mixed_c2_id}/certifications/prepared"),
         Some(A),
         &[],
         Some(json!({
@@ -1764,7 +1740,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
         let r = call(
             &router,
             "POST",
-            &format!("/me/notes/{target}/reports/retry-cleanup"),
+            &format!("/notes/{target}/reports/retry-cleanup"),
             Some(who),
             &[],
             None,
@@ -1811,7 +1787,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
         let r = call(
             &router,
             "POST",
-            &format!("/me/notes/{n1_id}/reports"),
+            &format!("/notes/{n1_id}/reports"),
             Some(A),
             &[],
             Some(json!({
@@ -1847,7 +1823,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let linked_reg = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/reports"),
+        &format!("/notes/{n1_id}/reports"),
         Some(A),
         &[],
         Some(json!({"report_item_id": "rep-linked-preexisting", "relation_kind": "linked"})),
@@ -1865,7 +1841,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
         let rej = call(
             &router,
             "POST",
-            &format!("/me/notes/{n2_id}/reports"),
+            &format!("/notes/{n2_id}/reports"),
             Some(A),
             &[],
             Some(json!({"report_item_id": candidate, "relation_kind": "created_for_note"})),
@@ -1893,7 +1869,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let link_n2 = call(
         &router,
         "POST",
-        &format!("/me/notes/{n2_id}/reports"),
+        &format!("/notes/{n2_id}/reports"),
         Some(A),
         &[],
         Some(json!({"report_item_id": rep_reused, "relation_kind": "linked"})),
@@ -1903,7 +1879,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let link_other = call(
         &router,
         "POST",
-        &format!("/me/notes/{n_other_id}/reports"),
+        &format!("/notes/{n_other_id}/reports"),
         Some(B),
         &[],
         Some(json!({"report_item_id": rep_reused, "relation_kind": "linked"})),
@@ -1915,7 +1891,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let preview = call(
         &router,
         "GET",
-        &format!("/me/notes/{n1_id}/reports/delete-preview"),
+        &format!("/notes/{n1_id}/reports/delete-preview"),
         Some(A),
         &[],
         None,
@@ -1927,7 +1903,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let foreign_preview = call(
         &router,
         "GET",
-        &format!("/me/notes/{n1_id}/reports/delete-preview"),
+        &format!("/notes/{n1_id}/reports/delete-preview"),
         Some(B),
         &[],
         None,
@@ -1937,7 +1913,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let foreign_register = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/reports"),
+        &format!("/notes/{n1_id}/reports"),
         Some(B),
         &[],
         Some(json!({"report_item_id": "rep-linked-preexisting", "relation_kind": "linked"})),
@@ -1960,7 +1936,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let del = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{n1_id}?delete_owned_reports=true"),
+        &format!("/notes/{n1_id}?delete_owned_reports=true"),
         Some(A),
         &[("if-match", "1")],
         None,
@@ -1996,7 +1972,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let foreign_retry = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/reports/retry-cleanup"),
+        &format!("/notes/{n1_id}/reports/retry-cleanup"),
         Some(B),
         &[],
         None,
@@ -2015,7 +1991,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let retry = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/reports/retry-cleanup"),
+        &format!("/notes/{n1_id}/reports/retry-cleanup"),
         Some(A),
         &[],
         None,
@@ -2030,7 +2006,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let repeated_retry = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/reports/retry-cleanup"),
+        &format!("/notes/{n1_id}/reports/retry-cleanup"),
         Some(A),
         &[],
         None,
@@ -2056,7 +2032,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let r3 = call(
         &router,
         "POST",
-        &format!("/me/notes/{n3_id}/reports"),
+        &format!("/notes/{n3_id}/reports"),
         Some(A),
         &[],
         Some(json!({
@@ -2070,7 +2046,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let _ = call(
         &router,
         "POST",
-        &format!("/me/notes/{n2_id}/reports"),
+        &format!("/notes/{n2_id}/reports"),
         Some(A),
         &[],
         Some(json!({"report_item_id": rep_confirmed, "relation_kind": "linked"})),
@@ -2080,7 +2056,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
         &router,
         "DELETE",
         &format!(
-            "/me/notes/{n3_id}?delete_owned_reports=true&confirm_reused_report_ids={rep_confirmed}"
+            "/notes/{n3_id}?delete_owned_reports=true&confirm_reused_report_ids={rep_confirmed}"
         ),
         Some(A),
         &[("if-match", "1")],
@@ -2103,7 +2079,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let first_create = call(
         &router,
         "POST",
-        &format!("/me/notes/{n2_id}/reports"),
+        &format!("/notes/{n2_id}/reports"),
         Some(A),
         &[],
         Some(json!({
@@ -2124,7 +2100,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let retry_create = call(
         &router,
         "POST",
-        &format!("/me/notes/{n2_id}/reports"),
+        &format!("/notes/{n2_id}/reports"),
         Some(A),
         &[],
         Some(json!({
@@ -2142,7 +2118,7 @@ async fn reports_created_for_note_cascade_reuse_warning_and_retry() {
     let changed_payload = call(
         &router,
         "POST",
-        &format!("/me/notes/{n2_id}/reports"),
+        &format!("/notes/{n2_id}/reports"),
         Some(A),
         &[],
         Some(json!({
@@ -2182,7 +2158,7 @@ async fn http_reports_client_enforces_x_uuid_confirm_flag_and_bounded_reads() {
 
     let fake = Router::new()
         .route(
-            "/me/projects/{project}/items",
+            "/projects/{project}/items",
             post(move |headers: HeaderMap, Path(project): Path<String>| {
                 let items = items_post.clone();
                 async move {
@@ -2229,7 +2205,7 @@ async fn http_reports_client_enforces_x_uuid_confirm_flag_and_bounded_reads() {
             }),
         )
         .route(
-            "/me/items/{id}",
+            "/items/{id}",
             get(move |headers: HeaderMap, Path(id): Path<String>| {
                 let items = items_get.clone();
                 async move {
@@ -2343,7 +2319,7 @@ async fn create_report_handles_lost_response_concurrent_duplicates_and_digest_co
     let lost = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/reports"),
+        &format!("/notes/{n1_id}/reports"),
         Some(A),
         &[],
         Some(json!({
@@ -2369,7 +2345,7 @@ async fn create_report_handles_lost_response_concurrent_duplicates_and_digest_co
     let conflict = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/reports"),
+        &format!("/notes/{n1_id}/reports"),
         Some(A),
         &[],
         Some(json!({
@@ -2388,7 +2364,7 @@ async fn create_report_handles_lost_response_concurrent_duplicates_and_digest_co
     let replay = call(
         &router,
         "POST",
-        &format!("/me/notes/{n1_id}/reports"),
+        &format!("/notes/{n1_id}/reports"),
         Some(A),
         &[],
         Some(json!({
@@ -2410,7 +2386,7 @@ async fn create_report_handles_lost_response_concurrent_duplicates_and_digest_co
         "project": "proj-a",
         "item": {"title": "Concurrent Item", "template_id": "bar", "template_version": 1}
     });
-    let reports_uri = format!("/me/notes/{n1_id}/reports");
+    let reports_uri = format!("/notes/{n1_id}/reports");
     let (c1, c2) = tokio::join!(
         call(
             &router,
@@ -2447,7 +2423,7 @@ async fn put_note_with_metadata_title_updates_title_and_keeps_existing_tags() {
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let note_id = created.body["note_id"].as_str().unwrap();
-    let uri = format!("/me/notes/{note_id}");
+    let uri = format!("/notes/{note_id}");
 
     let updated = call(
         &router,
@@ -2472,7 +2448,7 @@ async fn put_note_with_metadata_title_updates_title_and_keeps_existing_tags() {
     assert_eq!(detail.body["title"], "Renamed Note");
     assert_eq!(detail.body["tags"], json!(["Biology", "Cells"]));
 
-    let list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    let list = call(&router, "GET", "/notes", Some(A), &[], None).await;
     assert_eq!(list.status, StatusCode::OK, "{}", list.body);
     let item = list.body["items"]
         .as_array()
@@ -2556,7 +2532,7 @@ async fn put_note_with_empty_or_null_metadata_title_clears_title() {
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let note_id = created.body["note_id"].as_str().unwrap();
-    let uri = format!("/me/notes/{note_id}");
+    let uri = format!("/notes/{note_id}");
 
     // Clear with empty string.
     let cleared_empty = call(
@@ -2583,7 +2559,7 @@ async fn put_note_with_empty_or_null_metadata_title_clears_title() {
     let detail = call(&router, "GET", &uri, Some(A), &[], None).await;
     assert_eq!(detail.body["title"], Value::Null);
     assert_eq!(detail.body["tags"], json!(["Chemistry"]));
-    let list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    let list = call(&router, "GET", "/notes", Some(A), &[], None).await;
     assert_eq!(list.body["items"][0]["title"], Value::Null);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM note_titles").await, 0);
 
@@ -2623,7 +2599,7 @@ async fn put_note_with_empty_or_null_metadata_title_clears_title() {
     let detail = call(&router, "GET", &uri, Some(A), &[], None).await;
     assert_eq!(detail.body["title"], Value::Null);
     assert_eq!(detail.body["tags"], json!(["Chemistry"]));
-    let list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    let list = call(&router, "GET", "/notes", Some(A), &[], None).await;
     assert_eq!(list.body["items"][0]["title"], Value::Null);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM note_titles").await, 0);
 }
@@ -2643,7 +2619,7 @@ async fn put_note_without_metadata_preserves_existing_title_and_tags() {
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let note_id = created.body["note_id"].as_str().unwrap();
-    let uri = format!("/me/notes/{note_id}");
+    let uri = format!("/notes/{note_id}");
 
     let updated = call(
         &router,
@@ -2665,7 +2641,7 @@ async fn put_note_without_metadata_preserves_existing_title_and_tags() {
     assert_eq!(detail.body["title"], "Keep Me");
     assert_eq!(detail.body["tags"], json!(["Optics", "Physics"]));
 
-    let list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    let list = call(&router, "GET", "/notes", Some(A), &[], None).await;
     assert_eq!(list.status, StatusCode::OK, "{}", list.body);
     assert_eq!(list.body["items"][0]["title"], "Keep Me");
     assert_eq!(list.body["items"][0]["tags"], json!(["Optics", "Physics"]));
@@ -2712,7 +2688,7 @@ async fn csv_table_column_widths_and_row_heights_round_trip_through_post_put_pat
         })
     };
 
-    // 1. POST /me/notes persists column_widths and row_heights on original and typed.
+    // 1. POST /notes persists column_widths and row_heights on original and typed.
     let created = create(
         &router,
         A,
@@ -2732,7 +2708,7 @@ async fn csv_table_column_widths_and_row_heights_round_trip_through_post_put_pat
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let note_id = created.body["note_id"].as_str().unwrap();
-    let uri = format!("/me/notes/{note_id}");
+    let uri = format!("/notes/{note_id}");
 
     let detail = call(&router, "GET", &uri, Some(A), &[], None).await;
     assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
@@ -2753,7 +2729,7 @@ async fn csv_table_column_widths_and_row_heights_round_trip_through_post_put_pat
         json!({"0": 28})
     );
 
-    // 2. PUT /me/notes/{id} updates original and typed sizes.
+    // 2. PUT /notes/{id} updates original and typed sizes.
     let put_orig = call(
         &router,
         "PUT",
@@ -2802,7 +2778,7 @@ async fn csv_table_column_widths_and_row_heights_round_trip_through_post_put_pat
         json!({"0": 44, "4": 120})
     );
 
-    // 3. PATCH /me/notes/{id} with replace op updates csv_table sizes cleanly.
+    // 3. PATCH /notes/{id} with replace op updates csv_table sizes cleanly.
     let patched_replace = call(
         &router,
         "PATCH",
@@ -2853,7 +2829,7 @@ async fn csv_table_column_widths_and_row_heights_round_trip_through_post_put_pat
         json!({"0": 30, "3": 90})
     );
 
-    // 4. PATCH /me/notes/{id} with update op updates column_widths and removes row_heights via null.
+    // 4. PATCH /notes/{id} with update op updates column_widths and removes row_heights via null.
     let patched_update = call(
         &router,
         "PATCH",
@@ -2928,8 +2904,8 @@ async fn note_auto_sync_flag_toggles_without_revision_conflict_and_preserves_acr
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     assert_eq!(created.body["auto_sync_enabled"], false);
     let note_id = created.body["note_id"].as_str().unwrap().to_string();
-    let uri = format!("/me/notes/{note_id}");
-    let toggle_uri = format!("/me/notes/{note_id}/auto-sync");
+    let uri = format!("/notes/{note_id}");
+    let toggle_uri = format!("/notes/{note_id}/auto-sync");
 
     let initial_detail = call(&router, "GET", &uri, Some(A), &[], None).await;
     assert_eq!(initial_detail.status, StatusCode::OK);
@@ -2937,10 +2913,10 @@ async fn note_auto_sync_flag_toggles_without_revision_conflict_and_preserves_acr
     assert_eq!(initial_detail.body["revision"], 1);
     let initial_updated_at = initial_detail.body["updated_at"].as_i64().unwrap();
 
-    let initial_list = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    let initial_list = call(&router, "GET", "/notes", Some(A), &[], None).await;
     assert_eq!(initial_list.body["items"][0]["auto_sync_enabled"], false);
 
-    // 2. PATCH /me/notes/{id}/auto-sync toggles true -> false -> true without If-Match or revision bump.
+    // 2. PATCH /notes/{id}/auto-sync toggles true -> false -> true without If-Match or revision bump.
     for expected in [true, false, true] {
         let toggled = call(
             &router,
@@ -2965,7 +2941,7 @@ async fn note_auto_sync_flag_toggles_without_revision_conflict_and_preserves_acr
         initial_updated_at
     );
 
-    let list_after_toggle = call(&router, "GET", "/me/notes", Some(A), &[], None).await;
+    let list_after_toggle = call(&router, "GET", "/notes", Some(A), &[], None).await;
     assert_eq!(
         list_after_toggle.body["items"][0]["auto_sync_enabled"],
         true
@@ -3027,7 +3003,7 @@ async fn note_auto_sync_flag_toggles_without_revision_conflict_and_preserves_acr
     assert_eq!(patch.body["revision"], 3);
     assert_eq!(patch.body["auto_sync_enabled"], true);
 
-    // 4. Optional auto_sync_enabled=true on POST /me/notes initializes enabled immediately.
+    // 4. Optional auto_sync_enabled=true on POST /notes initializes enabled immediately.
     let created_enabled = create(
         &router,
         A,
@@ -3049,7 +3025,7 @@ async fn note_auto_sync_flag_toggles_without_revision_conflict_and_preserves_acr
     let enabled_detail = call(
         &router,
         "GET",
-        &format!("/me/notes/{enabled_id}"),
+        &format!("/notes/{enabled_id}"),
         Some(A),
         &[],
         None,
@@ -3107,7 +3083,7 @@ async fn delete_note_succeeds_cleanly_with_auto_sync_provenance_tags_projects_pu
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let note_id = created.body["note_id"].as_str().unwrap().to_string();
-    let uri = format!("/me/notes/{note_id}");
+    let uri = format!("/notes/{note_id}");
 
     // Add a second revision via PUT with provenance and metadata so multiple note_save_operations & revisions exist.
     let updated = call(
@@ -3167,7 +3143,7 @@ async fn delete_note_succeeds_cleanly_with_auto_sync_provenance_tags_projects_pu
         2
     );
 
-    // DELETE /me/notes/{id} removes everything cleanly with zero FK or constraint errors.
+    // DELETE /notes/{id} removes everything cleanly with zero FK or constraint errors.
     let deleted = call(
         &router,
         "DELETE",

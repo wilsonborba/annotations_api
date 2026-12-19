@@ -181,7 +181,7 @@ impl ReportsClient for HttpReports {
         Box::pin(async move {
             let resp = self
                 .http
-                .get(format!("{}/me/items/{}", self.base_url, item_id))
+                .get(format!("{}/items/{}", self.base_url, item_id))
                 .header("x-uuid", owner)
                 .send()
                 .await
@@ -235,7 +235,7 @@ impl ReportsClient for HttpReports {
             {
                 return Err(Error::bad("invalid_project"));
             }
-            let url = format!("{}/me/projects/{}/items", self.base_url, clean_project);
+            let url = format!("{}/projects/{}/items", self.base_url, clean_project);
             let mut req = self.http.post(url).header("x-uuid", owner);
             // Only a role verified by Notes' gateway can elevate this LAN call.
             if administrator {
@@ -274,7 +274,7 @@ impl ReportsClient for HttpReports {
         item_id: &'a str,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            let url = format!("{}/me/items/{}", self.base_url, item_id);
+            let url = format!("{}/items/{}", self.base_url, item_id);
             let resp = self
                 .http
                 .get(url)
@@ -301,9 +301,9 @@ impl ReportsClient for HttpReports {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let url = if confirm_reused {
-                format!("{}/me/items/{}?confirm=true", self.base_url, item_id)
+                format!("{}/items/{}?confirm=true", self.base_url, item_id)
             } else {
-                format!("{}/me/items/{}", self.base_url, item_id)
+                format!("{}/items/{}", self.base_url, item_id)
             };
             let resp = self
                 .http

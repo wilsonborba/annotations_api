@@ -952,7 +952,7 @@ async fn manager_http_requires_creator_and_never_exposes_private_identity_public
         serde_json::from_slice(&to_bytes(response.into_body(), 100000).await.unwrap()).unwrap();
     assert!(body.get("manager_id").is_none());
     for (identity, status) in [(None, 401), (Some("owner-b"), 403), (Some("owner-a"), 200)] {
-        let mut request = Request::builder().uri("/me/instant/managed/manager");
+        let mut request = Request::builder().uri("/instant/managed/manager");
         if let Some(identity) = identity {
             request = request.header("x-uuid", identity);
         }

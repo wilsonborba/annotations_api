@@ -358,7 +358,7 @@ fn reused() -> NoteError {
     )
 }
 
-/// `POST /me/transcriptions/{run_id}/feedback`. Stores every new event of the request
+/// `POST /transcriptions/{run_id}/feedback`. Stores every new event of the request
 /// and returns the run's view of all events of the request, plus true when at least one
 /// event is new. A retry of a stored event returns it again; a stored event id with a
 /// different event fails and stores nothing.

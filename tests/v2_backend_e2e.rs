@@ -140,8 +140,8 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
         store: store.clone(),
     });
 
-    // Security baseline: anonymous /me/* -> 401; normal session on /admin/* -> 403.
-    let (st, _) = call(&router, "GET", "/me/notes", None, &[], None).await;
+    // Security baseline: anonymous /notes -> 401; normal session on /admin/* -> 403.
+    let (st, _) = call(&router, "GET", "/notes", None, &[], None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     let (st, _) = call(&router, "GET", "/admin/schemas", Some(OWNER_A), &[], None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
@@ -150,7 +150,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     let (st, created) = call(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(OWNER_A),
         &[],
         Some(json!({
@@ -181,7 +181,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     let (st, _) = call(
         &router,
         "GET",
-        &format!("/me/notes/{note_id}"),
+        &format!("/notes/{note_id}"),
         Some(OWNER_B),
         &[],
         None,
@@ -193,7 +193,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     let (st, _) = call(
         &router,
         "PATCH",
-        &format!("/me/notes/{note_id}"),
+        &format!("/notes/{note_id}"),
         Some(OWNER_A),
         &[("if-match", "99")],
         Some(json!({"metadata": {"title": "Stale"}})),
@@ -205,7 +205,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     let (st, proj) = call(
         &router,
         "POST",
-        "/me/projects",
+        "/projects",
         Some(OWNER_A),
         &[],
         Some(json!({"name": "Biology E2E"})),
@@ -216,7 +216,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     let (st, _) = call(
         &router,
         "PUT",
-        &format!("/me/projects/{project_id}/notes/{note_id}"),
+        &format!("/projects/{project_id}/notes/{note_id}"),
         Some(OWNER_A),
         &[],
         None,
@@ -230,7 +230,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     let (st, f_res) = call(
         &router,
         "POST",
-        "/me/files",
+        "/files",
         Some(OWNER_A),
         &[],
         Some(json!({
@@ -246,7 +246,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     let fid = f_res["file_id"].as_str().unwrap();
     let req = Request::builder()
         .method("PUT")
-        .uri(format!("/me/files/{fid}/content"))
+        .uri(format!("/files/{fid}/content"))
         .header("x-uuid", OWNER_A)
         .header("content-type", "text/plain")
         .body(Body::from(raw.to_vec()))
@@ -260,7 +260,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     let (st, pub_res) = call(
         &router,
         "PUT",
-        &format!("/me/notes/{note_id}/publication"),
+        &format!("/notes/{note_id}/publication"),
         Some(OWNER_A),
         &[("if-match", "0")],
         Some(json!({
@@ -270,7 +270,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{pub_res}");
-    let (st, list_res) = call(&router, "GET", "/notes?q=E2E+Study", None, &[], None).await;
+    let (st, list_res) = call(&router, "GET", "/public/notes?q=E2E+Study", None, &[], None).await;
     assert_eq!(st, StatusCode::OK, "{list_res}");
     assert!(!list_res.to_string().contains(OWNER_A));
 
@@ -290,7 +290,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     let (st, task_res) = call(
         &router,
         "POST",
-        "/me/tasks",
+        "/tasks",
         Some(OWNER_A),
         &[],
         Some(json!({"title": "E2E Plane Card", "description": "desc"})),
@@ -312,7 +312,7 @@ async fn owner_note_sync_conflict_publication_and_delete_compose_end_to_end() {
     let (status, created) = call(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(OWNER_A),
         &[],
         Some(json!({
@@ -338,7 +338,7 @@ async fn owner_note_sync_conflict_publication_and_delete_compose_end_to_end() {
     let (status, initial_feed) = call(
         &router,
         "GET",
-        "/me/notes?sync_cursor=0",
+        "/notes?sync_cursor=0",
         Some(OWNER_A),
         &[],
         None,
@@ -349,7 +349,7 @@ async fn owner_note_sync_conflict_publication_and_delete_compose_end_to_end() {
     assert_eq!(initial_feed["changes"][0]["change"], "upsert");
     assert_eq!(initial_feed["changes"][0]["note_id"], note_id);
 
-    let uri = format!("/me/notes/{note_id}");
+    let uri = format!("/notes/{note_id}");
     let (status, saved) = call(
         &router,
         "PATCH",
@@ -395,7 +395,7 @@ async fn owner_note_sync_conflict_publication_and_delete_compose_end_to_end() {
     let (status, typed_publication) = call(
         &router,
         "PUT",
-        &format!("/me/notes/{note_id}/publication"),
+        &format!("/notes/{note_id}/publication"),
         Some(OWNER_A),
         &[("if-match", "0")],
         Some(json!({"language": "en", "representations": {"typed": typed_rev}})),
@@ -405,7 +405,7 @@ async fn owner_note_sync_conflict_publication_and_delete_compose_end_to_end() {
     let (status, public_typed) = call(
         &router,
         "GET",
-        "/notes?q=E2E+dual+representation",
+        "/public/notes?q=E2E+dual+representation",
         None,
         &[],
         None,
@@ -418,7 +418,7 @@ async fn owner_note_sync_conflict_publication_and_delete_compose_end_to_end() {
     let (status, both_publication) = call(
         &router,
         "PUT",
-        &format!("/me/notes/{note_id}/publication"),
+        &format!("/notes/{note_id}/publication"),
         Some(OWNER_A),
         &[("if-match", "1")],
         Some(json!({
@@ -439,7 +439,7 @@ async fn owner_note_sync_conflict_publication_and_delete_compose_end_to_end() {
     let (status, _) = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{note_id}/publication"),
+        &format!("/notes/{note_id}/publication"),
         Some(OWNER_A),
         &[("if-match", "2")],
         None,
@@ -449,7 +449,7 @@ async fn owner_note_sync_conflict_publication_and_delete_compose_end_to_end() {
     let (status, after_unpublish) = call(
         &router,
         "GET",
-        "/notes?q=E2E+dual+representation",
+        "/public/notes?q=E2E+dual+representation",
         None,
         &[],
         None,
@@ -471,7 +471,7 @@ async fn owner_note_sync_conflict_publication_and_delete_compose_end_to_end() {
     let (status, final_feed) = call(
         &router,
         "GET",
-        "/me/notes?sync_cursor=0",
+        "/notes?sync_cursor=0",
         Some(OWNER_A),
         &[],
         None,

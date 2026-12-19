@@ -15,11 +15,11 @@ use serde_json::Value;
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/notes", get(list))
-        .route("/notes/{note_id}", get(note))
-        .route("/authors/{author_id}", get(author))
-        .route("/authors/{author_id}/projects", get(author_projects))
-        .route("/projects/{project_id}", get(project))
+        .route("/public/notes", get(list))
+        .route("/public/notes/{note_id}", get(note))
+        .route("/public/authors/{author_id}", get(author))
+        .route("/public/authors/{author_id}/projects", get(author_projects))
+        .route("/public/projects/{project_id}", get(project))
 }
 
 #[derive(serde::Deserialize)]

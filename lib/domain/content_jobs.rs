@@ -1,4 +1,4 @@
-//! Durable optional Cortex processing jobs (`/me/content_jobs`).
+//! Durable optional Cortex processing jobs (`/content_jobs`).
 //!
 //! Default off: requires `CORTEX_URL` to be configured. Jobs start only on explicit
 //! owner request, persist state and event cursors, survive refresh/reopen, and save
@@ -45,7 +45,7 @@ fn is_valid_kind(kind: &str) -> bool {
     matches!(kind, "extraction" | "study_notes")
 }
 
-/// `POST /me/content_jobs`: start or resume a durable Cortex processing job.
+/// `POST /content_jobs`: start or resume a durable Cortex processing job.
 pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<(Value, bool)> {
     if !store.cortex.is_configured() {
         return Err(NoteError::new(
@@ -877,7 +877,7 @@ async fn fail_job(store: &Store, job_id: &str, code: &str, message: &str) -> R<(
     Ok(())
 }
 
-/// `GET /me/content_jobs/{job_id}`: read durable job state and reviewable draft.
+/// `GET /content_jobs/{job_id}`: read durable job state and reviewable draft.
 pub async fn get(store: &Store, owner: &str, job_id: &str) -> R<Value> {
     if !token(job_id) {
         return Err(NoteError::not_found());
@@ -975,7 +975,7 @@ pub async fn events(
     Ok((list, finished))
 }
 
-/// `DELETE /me/content_jobs/{job_id}/execution`: cancel a running job, preserve any
+/// `DELETE /content_jobs/{job_id}/execution`: cancel a running job, preserve any
 /// partial output as a draft before cleaning up the temporary Cortex chat, and leave
 /// the source note unchanged.
 pub async fn cancel(store: &Store, owner: &str, job_id: &str) -> R<Value> {
