@@ -1,3 +1,9 @@
+## 2.10.0
+
+- Add migration `032_v2_app_releases_apple_platforms.sql` (and SQLite parity `tests/sqlite/032_v2_app_releases_apple_platforms.sql`) widening `app_releases.platform` CHECK to `('android', 'linux-x64', 'macos', 'ios')`.
+- Extend `ReleasePlatform`, domain validation, and public/admin download routes to unify `android`, `linux-x64`, `macos` (`/downloads/macos`, `/downloads/macos/development.zip`), and `ios` (`/downloads/ios`, `/downloads/ios/manual.ipa`).
+- Update `github_assets()` to match all 4 asset patterns dynamically, prefer non-prerelease releases while falling back to prereleases only when no stable release has an asset for a platform, enforce trusted GitHub and `*.githubusercontent.com` redirect targets, include `source` (`"fsm"` or `"github"`) in availability metadata, and preserve `HEAD` `Content-Length`, `Range`, `ETag`, and `Content-Disposition`.
+
 ## 2.9.0
 
 - Breaking: remove the `/me/` prefix from all 32 owner route patterns across notes, reports destination, projects, files, model downloads, transcriptions, content jobs, tasks, and instant room manager (`/` root paths).
