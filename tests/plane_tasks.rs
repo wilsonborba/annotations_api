@@ -1,4 +1,4 @@
-//! Owner task card routes (`/me/tasks`) against a Plane Slim double enforcing containers.
+//! Owner task card routes (`/tasks`) against a Plane Slim double enforcing containers.
 use annotations_api::{
     core::{Error as CoreError, Result as CoreResult},
     dal::{
@@ -238,14 +238,14 @@ async fn user_isolation_update_failure_preserves_state_and_no_plane_secrets_leak
     let router = setup(plane.clone()).await;
 
     // Anonymous request fails with 401.
-    let (s, _) = call(&router, "GET", "/me/tasks", None, None).await;
+    let (s, _) = call(&router, "GET", "/tasks", None, None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 
     // User A creates a task.
     let (s, created) = call(
         &router,
         "POST",
-        "/me/tasks",
+        "/tasks",
         Some(A),
         Some(json!({
             "title": "Review cell biology",
@@ -259,24 +259,17 @@ async fn user_isolation_update_failure_preserves_state_and_no_plane_secrets_leak
     assert_eq!(created["status"], "open");
 
     // User B cannot list or read User A's task.
-    let (sb_list, b_list) = call(&router, "GET", "/me/tasks", Some(B), None).await;
+    let (sb_list, b_list) = call(&router, "GET", "/tasks", Some(B), None).await;
     assert_eq!(sb_list, StatusCode::OK);
     assert!(b_list["items"].as_array().unwrap().is_empty());
-    let (sb_get, _) = call(
-        &router,
-        "GET",
-        &format!("/me/tasks/{task_id}"),
-        Some(B),
-        None,
-    )
-    .await;
+    let (sb_get, _) = call(&router, "GET", &format!("/tasks/{task_id}"), Some(B), None).await;
     assert_eq!(sb_get, StatusCode::NOT_FOUND);
 
     // Foreign updates and deletes are denied before the Plane adapter is called.
     let (sb_update, _) = call(
         &router,
         "PATCH",
-        &format!("/me/tasks/{task_id}"),
+        &format!("/tasks/{task_id}"),
         Some(B),
         Some(json!({"status": "completed"})),
     )
@@ -285,20 +278,13 @@ async fn user_isolation_update_failure_preserves_state_and_no_plane_secrets_leak
     let (sb_delete, _) = call(
         &router,
         "DELETE",
-        &format!("/me/tasks/{task_id}"),
+        &format!("/tasks/{task_id}"),
         Some(B),
         None,
     )
     .await;
     assert_eq!(sb_delete, StatusCode::NOT_FOUND);
-    let (_, owner_view) = call(
-        &router,
-        "GET",
-        &format!("/me/tasks/{task_id}"),
-        Some(A),
-        None,
-    )
-    .await;
+    let (_, owner_view) = call(&router, "GET", &format!("/tasks/{task_id}"), Some(A), None).await;
     assert_eq!(owner_view["status"], "open");
 
     // Update failure leaves the old state and returns the Plane error category.
@@ -306,7 +292,7 @@ async fn user_isolation_update_failure_preserves_state_and_no_plane_secrets_leak
     let (sf, err) = call(
         &router,
         "PATCH",
-        &format!("/me/tasks/{task_id}"),
+        &format!("/tasks/{task_id}"),
         Some(A),
         Some(json!({"status": "completed"})),
     )
@@ -315,14 +301,7 @@ async fn user_isolation_update_failure_preserves_state_and_no_plane_secrets_leak
     assert_eq!(err["code"], "plane_rejected");
     let err_str = err.to_string();
     assert!(!err_str.contains("X-Api-Key") && !err_str.contains("http://"));
-    let (_, after_fail) = call(
-        &router,
-        "GET",
-        &format!("/me/tasks/{task_id}"),
-        Some(A),
-        None,
-    )
-    .await;
+    let (_, after_fail) = call(&router, "GET", &format!("/tasks/{task_id}"), Some(A), None).await;
     assert_eq!(after_fail["status"], "open");
     assert_eq!(after_fail["title"], "Review cell biology");
 
@@ -331,7 +310,7 @@ async fn user_isolation_update_failure_preserves_state_and_no_plane_secrets_leak
     let (su, updated) = call(
         &router,
         "PATCH",
-        &format!("/me/tasks/{task_id}"),
+        &format!("/tasks/{task_id}"),
         Some(A),
         Some(json!({"status": "completed"})),
     )
@@ -342,7 +321,7 @@ async fn user_isolation_update_failure_preserves_state_and_no_plane_secrets_leak
     let (_, filtered) = call(
         &router,
         "GET",
-        "/me/tasks?status=completed&q=biology",
+        "/tasks?status=completed&q=biology",
         Some(A),
         None,
     )
@@ -352,7 +331,7 @@ async fn user_isolation_update_failure_preserves_state_and_no_plane_secrets_leak
     let (sd, _) = call(
         &router,
         "DELETE",
-        &format!("/me/tasks/{task_id}"),
+        &format!("/tasks/{task_id}"),
         Some(A),
         None,
     )
@@ -382,7 +361,7 @@ async fn identifier_collision_retries_with_next_hash_slice_and_stores_accepted()
     let (status, created) = call(
         &router,
         "POST",
-        "/me/tasks",
+        "/tasks",
         Some(A),
         Some(json!({"title": "Retry collided identifier"})),
     )
@@ -612,7 +591,7 @@ async fn all_four_statuses_and_canceled_alias_work_across_crud_and_two_state_fal
         if let Some(st) = status {
             body["status"] = json!(st);
         }
-        let (code, resp) = call(&router, "POST", "/me/tasks", Some(A), Some(body)).await;
+        let (code, resp) = call(&router, "POST", "/tasks", Some(A), Some(body)).await;
         assert_eq!(code, StatusCode::CREATED, "{resp}");
         assert_eq!(resp["status"], expected);
         assert!(resp["created_at"].as_str().is_some());
@@ -624,7 +603,7 @@ async fn all_four_statuses_and_canceled_alias_work_across_crud_and_two_state_fal
     let (bad_code, bad_body) = call(
         &router,
         "POST",
-        "/me/tasks",
+        "/tasks",
         Some(A),
         Some(json!({"title": "Bad", "status": "archived"})),
     )
@@ -632,13 +611,13 @@ async fn all_four_statuses_and_canceled_alias_work_across_crud_and_two_state_fal
     assert_eq!(bad_code, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(bad_body["code"], "invalid_task_status");
 
-    // GET /me/tasks/{id} returns canonical statuses.
+    // GET /tasks/{id} returns canonical statuses.
     for (id, expected) in
         created_ids
             .iter()
             .zip(["open", "in_progress", "completed", "cancelled", "cancelled"])
     {
-        let (code, item) = call(&router, "GET", &format!("/me/tasks/{id}"), Some(A), None).await;
+        let (code, item) = call(&router, "GET", &format!("/tasks/{id}"), Some(A), None).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(item["status"], expected);
     }
@@ -654,7 +633,7 @@ async fn all_four_statuses_and_canceled_alias_work_across_crud_and_two_state_fal
         let (code, listed) = call(
             &router,
             "GET",
-            &format!("/me/tasks?status={query_status}"),
+            &format!("/tasks?status={query_status}"),
             Some(A),
             None,
         )
@@ -683,7 +662,7 @@ async fn all_four_statuses_and_canceled_alias_work_across_crud_and_two_state_fal
         let (code, patched) = call(
             &router,
             "PATCH",
-            &format!("/me/tasks/{first_id}"),
+            &format!("/tasks/{first_id}"),
             Some(A),
             Some(json!({"status": next_status})),
         )
@@ -694,7 +673,7 @@ async fn all_four_statuses_and_canceled_alias_work_across_crud_and_two_state_fal
 
     // DELETE works cleanly for tasks in every status.
     for id in &created_ids {
-        let (code, _) = call(&router, "DELETE", &format!("/me/tasks/{id}"), Some(A), None).await;
+        let (code, _) = call(&router, "DELETE", &format!("/tasks/{id}"), Some(A), None).await;
         assert_eq!(code, StatusCode::NO_CONTENT);
     }
 
@@ -704,7 +683,7 @@ async fn all_four_statuses_and_canceled_alias_work_across_crud_and_two_state_fal
     let (s_open, _) = call(
         &legacy_router,
         "POST",
-        "/me/tasks",
+        "/tasks",
         Some(A),
         Some(json!({"title": "Legacy Open", "status": "open"})),
     )
@@ -713,7 +692,7 @@ async fn all_four_statuses_and_canceled_alias_work_across_crud_and_two_state_fal
     let (s_ip, err_ip) = call(
         &legacy_router,
         "POST",
-        "/me/tasks",
+        "/tasks",
         Some(A),
         Some(json!({"title": "Missing Started", "status": "in_progress"})),
     )
@@ -723,7 +702,7 @@ async fn all_four_statuses_and_canceled_alias_work_across_crud_and_two_state_fal
     let (s_can, err_can) = call(
         &legacy_router,
         "POST",
-        "/me/tasks",
+        "/tasks",
         Some(A),
         Some(json!({"title": "Missing Cancelled", "status": "cancelled"})),
     )
@@ -761,7 +740,7 @@ async fn legacy_container_lazily_backfills_in_progress_and_cancelled_states() {
     let (code, created) = call(
         &router,
         "POST",
-        "/me/tasks",
+        "/tasks",
         Some(A),
         Some(json!({"title": "Backfilled In Progress", "status": "in_progress"})),
     )
@@ -788,7 +767,7 @@ async fn legacy_container_lazily_backfills_in_progress_and_cancelled_states() {
     let (code, updated) = call(
         &router,
         "PATCH",
-        &format!("/me/tasks/{task_id}"),
+        &format!("/tasks/{task_id}"),
         Some(A),
         Some(json!({"status": "cancelled"})),
     )
@@ -913,7 +892,7 @@ async fn filtered_search_and_status_paginate_across_multiple_plane_pages_most_re
     }
 
     // Filtered search by q=quantum spans all 4 Plane pages and sorts most-recent-first.
-    let (s1, p1) = call(&router, "GET", "/me/tasks?q=quantum&limit=2", Some(A), None).await;
+    let (s1, p1) = call(&router, "GET", "/tasks?q=quantum&limit=2", Some(A), None).await;
     assert_eq!(s1, StatusCode::OK, "{p1}");
     let ids1: Vec<&str> = p1["items"]
         .as_array()
@@ -927,7 +906,7 @@ async fn filtered_search_and_status_paginate_across_multiple_plane_pages_most_re
     let (s2, p2) = call(
         &router,
         "GET",
-        "/me/tasks?q=quantum&limit=2&cursor=f:2",
+        "/tasks?q=quantum&limit=2&cursor=f:2",
         Some(A),
         None,
     )
@@ -946,7 +925,7 @@ async fn filtered_search_and_status_paginate_across_multiple_plane_pages_most_re
     let (ss1, sp1) = call(
         &router,
         "GET",
-        "/me/tasks?status=in_progress&limit=3",
+        "/tasks?status=in_progress&limit=3",
         Some(A),
         None,
     )
@@ -964,7 +943,7 @@ async fn filtered_search_and_status_paginate_across_multiple_plane_pages_most_re
     let (ss2, sp2) = call(
         &router,
         "GET",
-        "/me/tasks?status=in_progress&limit=3&cursor=f:3",
+        "/tasks?status=in_progress&limit=3&cursor=f:3",
         Some(A),
         None,
     )
@@ -983,7 +962,7 @@ async fn filtered_search_and_status_paginate_across_multiple_plane_pages_most_re
     let (sbad, bad) = call(
         &router,
         "GET",
-        "/me/tasks?status=open&cursor=not-a-filter-cursor",
+        "/tasks?status=open&cursor=not-a-filter-cursor",
         Some(A),
         None,
     )
@@ -992,7 +971,7 @@ async fn filtered_search_and_status_paginate_across_multiple_plane_pages_most_re
     assert_eq!(bad["code"], "invalid_cursor");
 
     // Unfiltered list returns the page sorted most-recent-first and omits absent timestamps.
-    let (su, unfiltered) = call(&router, "GET", "/me/tasks?limit=3", Some(A), None).await;
+    let (su, unfiltered) = call(&router, "GET", "/tasks?limit=3", Some(A), None).await;
     assert_eq!(su, StatusCode::OK);
     let uids: Vec<&str> = unfiltered["items"]
         .as_array()
@@ -1016,7 +995,7 @@ async fn filtered_search_and_status_paginate_across_multiple_plane_pages_most_re
             updated_at: None,
         },
     );
-    let (snt, nt) = call(&router, "GET", "/me/tasks/t-notime", Some(A), None).await;
+    let (snt, nt) = call(&router, "GET", "/tasks/t-notime", Some(A), None).await;
     assert_eq!(snt, StatusCode::OK);
     let obj = nt.as_object().unwrap();
     assert!(!obj.contains_key("created_at"));

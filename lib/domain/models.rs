@@ -247,7 +247,7 @@ pub async fn detail(db: &AnyPool, version: &str) -> Result<PublicManifest> {
     }
 }
 
-/// `POST /me/model_downloads` body. The account comes from the session, never the body.
+/// `POST /model_downloads` body. The account comes from the session, never the body.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DownloadRequest {

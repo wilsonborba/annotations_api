@@ -1,4 +1,4 @@
-//! Owner transcription run routes under `/me/transcriptions`. The owner is the gateway
+//! Owner transcription run routes under `/transcriptions`. The owner is the gateway
 //! identity only. Business rules live in `domain::transcriptions`.
 use crate::{
     core::TRANSCRIPTION_LIMITS,
@@ -27,12 +27,12 @@ use std::{collections::VecDeque, convert::Infallible};
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/me/transcriptions", post(create))
-        .route("/me/transcriptions/{run_id}", get(detail))
-        .route("/me/transcriptions/{run_id}/events", get(events))
-        .route("/me/transcriptions/{run_id}/result", put(result))
-        .route("/me/transcriptions/{run_id}/execution", delete(cancel))
-        .route("/me/transcriptions/{run_id}/feedback", post(feedback))
+        .route("/transcriptions", post(create))
+        .route("/transcriptions/{run_id}", get(detail))
+        .route("/transcriptions/{run_id}/events", get(events))
+        .route("/transcriptions/{run_id}/result", put(result))
+        .route("/transcriptions/{run_id}/execution", delete(cancel))
+        .route("/transcriptions/{run_id}/feedback", post(feedback))
         .layer(DefaultBodyLimit::max(notes::MAX_BODY_BYTES + 1))
 }
 

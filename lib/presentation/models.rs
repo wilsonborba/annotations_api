@@ -21,9 +21,9 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/models", get(list))
         .route("/models/{model_version}", get(detail))
-        .route("/me/model_downloads", post(create_download))
-        .route("/me/model_downloads/{download_id}", get(download))
-        .route("/me/model_downloads/{download_id}/content", get(content))
+        .route("/model_downloads", post(create_download))
+        .route("/model_downloads/{download_id}", get(download))
+        .route("/model_downloads/{download_id}/content", get(content))
 }
 #[derive(serde::Deserialize)]
 struct Filters {

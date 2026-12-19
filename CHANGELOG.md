@@ -1,3 +1,9 @@
+## 2.9.0
+
+- Breaking: remove the `/me/` prefix from all 32 owner route patterns across notes, reports destination, projects, files, model downloads, transcriptions, content jobs, tasks, and instant room manager (`/` root paths).
+- Breaking: move the 5 colliding public discovery routes under `/public/` (`GET /public/notes`, `GET /public/notes/{note_id}`, `GET /public/authors/{author_id}`, `GET /public/authors/{author_id}/projects`, `GET /public/projects/{project_id}`).
+- Update upstream Reports API client paths in `lib/dal/reports.rs` (`/items/{id}`, `/projects/{project}/items`) and update gateway route access tests and all affected integration tests.
+
 ## 2.8.1
 
 - Add idempotent migration `031_v2_note_auto_sync.sql` (`notes.auto_sync_enabled`, default `0`) to persist cross-device per-note auto-sync preference.

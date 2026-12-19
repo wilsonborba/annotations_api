@@ -1,4 +1,4 @@
-//! Server-owned transcription runs (`/me/transcriptions`).
+//! Server-owned transcription runs (`/transcriptions`).
 //!
 //! The server owns the run id, the account binding, the model download and version,
 //! the source and the input references, and the stages it received. A local run takes
@@ -98,7 +98,7 @@ fn schema_version(map: &Map<String, Value>, field: &str) -> R<Option<i64>> {
     }
 }
 
-/// `POST /me/transcriptions`. Returns the run and true when this call created it.
+/// `POST /transcriptions`. Returns the run and true when this call created it.
 /// An identical request of the same account reuses its live run (retry or reopen).
 pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<(Value, bool)> {
     let body = parse_body(raw)?;
@@ -393,13 +393,13 @@ async fn to_json(store: &Store, run: &RunRow) -> R<Value> {
     }))
 }
 
-/// `GET /me/transcriptions/{run_id}`: state, stages and the saved private draft.
+/// `GET /transcriptions/{run_id}`: state, stages and the saved private draft.
 pub async fn get(store: &Store, owner: &str, run_id: &str) -> R<Value> {
     let run = own(store, owner, run_id).await?;
     to_json(store, &run).await
 }
 
-/// `PUT /me/transcriptions/{run_id}/result`. Accepted once per local run. A retry with
+/// `PUT /transcriptions/{run_id}/result`. Accepted once per local run. A retry with
 /// the same event id and the same body returns the first result (`false`).
 pub async fn submit(store: &Store, owner: &str, run_id: &str, raw: &[u8]) -> R<(Value, bool)> {
     let run = own(store, owner, run_id).await?;
@@ -527,7 +527,7 @@ async fn replay(
     Ok((to_json(store, run).await?, false))
 }
 
-/// `DELETE /me/transcriptions/{run_id}/execution`. Stops an unfinished run. A completed
+/// `DELETE /transcriptions/{run_id}/execution`. Stops an unfinished run. A completed
 /// or cancelled run stays as it is; inputs, events and the saved draft are never deleted.
 pub async fn cancel(store: &Store, owner: &str, run_id: &str) -> R<Value> {
     let run = own(store, owner, run_id).await?;

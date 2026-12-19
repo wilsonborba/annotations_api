@@ -1,4 +1,4 @@
-//! Durable optional Cortex processing jobs (`/me/content_jobs`) with a Cortex double.
+//! Durable optional Cortex processing jobs (`/content_jobs`) with a Cortex double.
 use annotations_api::{
     core::Result as CoreResult,
     dal::{
@@ -228,7 +228,7 @@ async fn upload_text_for(router: &Router, owner: &str, text: &[u8], purpose: &st
     let (status, res) = call(
         router,
         "POST",
-        "/me/files",
+        "/files",
         Some(owner),
         Some(json!({
             "filename": "notes.txt",
@@ -244,7 +244,7 @@ async fn upload_text_for(router: &Router, owner: &str, text: &[u8], purpose: &st
     let fid = res["file_id"].as_str().unwrap().to_string();
     let req = Request::builder()
         .method("PUT")
-        .uri(format!("/me/files/{fid}/content"))
+        .uri(format!("/files/{fid}/content"))
         .header("x-uuid", owner)
         .header("content-type", "text/plain")
         .body(Body::from(text.to_vec()))
@@ -261,7 +261,7 @@ async fn default_disabled_returns_503() {
     let (status, body) = call(
         &router,
         "POST",
-        "/me/content_jobs",
+        "/content_jobs",
         Some(A),
         Some(json!({"client_job_id": "j1", "kind": "extraction", "text": "hello"})),
     )
@@ -286,7 +286,7 @@ async fn refresh_returns_same_job_without_duplicate_cortex_call_and_saves_draft_
     let (s1, j1) = call(
         &router,
         "POST",
-        "/me/content_jobs",
+        "/content_jobs",
         Some(A),
         Some(payload.clone()),
     )
@@ -299,7 +299,7 @@ async fn refresh_returns_same_job_without_duplicate_cortex_call_and_saves_draft_
         let (_, cur) = call(
             &router,
             "GET",
-            &format!("/me/content_jobs/{job_id}"),
+            &format!("/content_jobs/{job_id}"),
             Some(A),
             None,
         )
@@ -311,7 +311,7 @@ async fn refresh_returns_same_job_without_duplicate_cortex_call_and_saves_draft_
     }
 
     // Refresh / retry with same client_job_id: returns 200 and same job_id without a second Cortex call.
-    let (s2, j2) = call(&router, "POST", "/me/content_jobs", Some(A), Some(payload)).await;
+    let (s2, j2) = call(&router, "POST", "/content_jobs", Some(A), Some(payload)).await;
     assert_eq!(s2, StatusCode::OK, "{j2}");
     assert_eq!(j2["job_id"], job_id.as_str());
     assert_eq!(cortex.uploads.load(Ordering::SeqCst), 1);
@@ -321,7 +321,7 @@ async fn refresh_returns_same_job_without_duplicate_cortex_call_and_saves_draft_
     let (other_s, _) = call(
         &router,
         "GET",
-        &format!("/me/content_jobs/{job_id}"),
+        &format!("/content_jobs/{job_id}"),
         Some(B),
         None,
     )
@@ -330,8 +330,8 @@ async fn refresh_returns_same_job_without_duplicate_cortex_call_and_saves_draft_
 
     // A foreign account also cannot consume the event stream or cancel this job.
     for (method, path) in [
-        ("GET", format!("/me/content_jobs/{job_id}/events")),
-        ("DELETE", format!("/me/content_jobs/{job_id}/execution")),
+        ("GET", format!("/content_jobs/{job_id}/events")),
+        ("DELETE", format!("/content_jobs/{job_id}/execution")),
     ] {
         let (status, _) = call(&router, method, &path, Some(B), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
@@ -343,7 +343,7 @@ async fn refresh_returns_same_job_without_duplicate_cortex_call_and_saves_draft_
         let (_, cur) = call(
             &router,
             "GET",
-            &format!("/me/content_jobs/{job_id}"),
+            &format!("/content_jobs/{job_id}"),
             Some(A),
             None,
         )
@@ -374,7 +374,7 @@ async fn cancel_preserves_partial_draft_and_leaves_note_unchanged() {
     let (s, note) = call(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(A),
         Some(json!({
             "client_note_id": "n-keep",
@@ -391,7 +391,7 @@ async fn cancel_preserves_partial_draft_and_leaves_note_unchanged() {
     let (s, job) = call(
         &router,
         "POST",
-        "/me/content_jobs",
+        "/content_jobs",
         Some(A),
         Some(json!({
             "client_job_id": "job-cancel-1",
@@ -408,7 +408,7 @@ async fn cancel_preserves_partial_draft_and_leaves_note_unchanged() {
         let (_, cur) = call(
             &router,
             "GET",
-            &format!("/me/content_jobs/{job_id}"),
+            &format!("/content_jobs/{job_id}"),
             Some(A),
             None,
         )
@@ -422,7 +422,7 @@ async fn cancel_preserves_partial_draft_and_leaves_note_unchanged() {
     let (cs, cancelled) = call(
         &router,
         "DELETE",
-        &format!("/me/content_jobs/{job_id}/execution"),
+        &format!("/content_jobs/{job_id}/execution"),
         Some(A),
         None,
     )
@@ -434,14 +434,7 @@ async fn cancel_preserves_partial_draft_and_leaves_note_unchanged() {
     assert_eq!(cancelled["cortex_cleaned"], true);
 
     // Note revision is untouched.
-    let (_, note_after) = call(
-        &router,
-        "GET",
-        &format!("/me/notes/{note_id}"),
-        Some(A),
-        None,
-    )
-    .await;
+    let (_, note_after) = call(&router, "GET", &format!("/notes/{note_id}"), Some(A), None).await;
     assert_eq!(note_after["revision"], 1);
 }
 
@@ -455,7 +448,7 @@ async fn cancellation_during_synchronous_start_cleans_remote_without_orphan_or_l
     let (status, started) = call(
         &router,
         "POST",
-        "/me/content_jobs",
+        "/content_jobs",
         Some(A),
         Some(json!({
             "client_job_id": "job-cancel-sync-start",
@@ -478,7 +471,7 @@ async fn cancellation_during_synchronous_start_cleans_remote_without_orphan_or_l
     let (cancel_status, cancelled) = call(
         &router,
         "DELETE",
-        &format!("/me/content_jobs/{job_id}/execution"),
+        &format!("/content_jobs/{job_id}/execution"),
         Some(A),
         None,
     )
@@ -494,7 +487,7 @@ async fn cancellation_during_synchronous_start_cleans_remote_without_orphan_or_l
         let (_, current) = call(
             &router,
             "GET",
-            &format!("/me/content_jobs/{job_id}"),
+            &format!("/content_jobs/{job_id}"),
             Some(A),
             None,
         )
@@ -508,7 +501,7 @@ async fn cancellation_during_synchronous_start_cleans_remote_without_orphan_or_l
     let (_, final_job) = call(
         &router,
         "GET",
-        &format!("/me/content_jobs/{job_id}"),
+        &format!("/content_jobs/{job_id}"),
         Some(A),
         None,
     )
@@ -530,7 +523,7 @@ async fn cancellation_during_synchronous_start_cleans_remote_without_orphan_or_l
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri(format!("/me/content_jobs/{job_id}/events?after=0"))
+                .uri(format!("/content_jobs/{job_id}/events?after=0"))
                 .header("x-uuid", A)
                 .body(Body::empty())
                 .unwrap(),
@@ -603,28 +596,14 @@ async fn server_restart_resumes_started_job_without_second_cortex_call_and_fails
     assert_eq!(handled, 2);
 
     // Unstarted job truthfully fails with server_restarted.
-    let (_, failed) = call(
-        &router,
-        "GET",
-        "/me/content_jobs/job-unstarted",
-        Some(A),
-        None,
-    )
-    .await;
+    let (_, failed) = call(&router, "GET", "/content_jobs/job-unstarted", Some(A), None).await;
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["error"]["code"], "server_restarted");
 
     // Started job resumes polling and finishes with zero duplicate upload/start calls.
     cortex.allow_finish.notify_waiters();
     for _ in 0..40 {
-        let (_, cur) = call(
-            &router,
-            "GET",
-            "/me/content_jobs/job-resumable",
-            Some(A),
-            None,
-        )
-        .await;
+        let (_, cur) = call(&router, "GET", "/content_jobs/job-resumable", Some(A), None).await;
         if cur["status"] == "completed" {
             assert_eq!(cur["draft_saved"], true);
             assert_eq!(cur["draft"]["text"], "Extracted study summary draft");
@@ -728,7 +707,7 @@ async fn http_cortex_temporary_sse_persists_answer_before_scoped_cleanup() {
     let (st, started) = call(
         &router,
         "POST",
-        "/me/content_jobs",
+        "/content_jobs",
         Some(A),
         Some(json!({
             "client_job_id": "job-tmp-1",
@@ -746,7 +725,7 @@ async fn http_cortex_temporary_sse_persists_answer_before_scoped_cleanup() {
         let (st_g, cur) = call(
             &router,
             "GET",
-            &format!("/me/content_jobs/{job_id}"),
+            &format!("/content_jobs/{job_id}"),
             Some(A),
             None,
         )
@@ -782,7 +761,7 @@ async fn temporary_input_is_purged_after_private_draft_and_retry_keeps_the_ledge
     let (status, created) = call(
         &router,
         "POST",
-        "/me/content_jobs",
+        "/content_jobs",
         Some(A),
         Some(body.clone()),
     )
@@ -794,7 +773,7 @@ async fn temporary_input_is_purged_after_private_draft_and_retry_keeps_the_ledge
         result = call(
             &router,
             "GET",
-            &format!("/me/content_jobs/{id}"),
+            &format!("/content_jobs/{id}"),
             Some(A),
             None,
         )
@@ -804,7 +783,7 @@ async fn temporary_input_is_purged_after_private_draft_and_retry_keeps_the_ledge
             && call(
                 &router,
                 "GET",
-                &format!("/me/files/{temporary}"),
+                &format!("/files/{temporary}"),
                 Some(A),
                 None,
             )
@@ -821,7 +800,7 @@ async fn temporary_input_is_purged_after_private_draft_and_retry_keeps_the_ledge
         call(
             &router,
             "GET",
-            &format!("/me/files/{temporary}"),
+            &format!("/files/{temporary}"),
             Some(A),
             None
         )
@@ -830,15 +809,9 @@ async fn temporary_input_is_purged_after_private_draft_and_retry_keeps_the_ledge
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        call(
-            &router,
-            "GET",
-            &format!("/me/files/{original}"),
-            Some(A),
-            None
-        )
-        .await
-        .0,
+        call(&router, "GET", &format!("/files/{original}"), Some(A), None)
+            .await
+            .0,
         StatusCode::OK
     );
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM content_job_files WHERE job_id=$1")
@@ -850,7 +823,7 @@ async fn temporary_input_is_purged_after_private_draft_and_retry_keeps_the_ledge
         count, 2,
         "historical IDs and Cortex cleanup IDs remain without requiring retained bytes"
     );
-    let (again, replayed) = call(&router, "POST", "/me/content_jobs", Some(A), Some(body)).await;
+    let (again, replayed) = call(&router, "POST", "/content_jobs", Some(A), Some(body)).await;
     assert_eq!(again, StatusCode::OK);
     assert_eq!(replayed["job_id"], id);
     assert_eq!(replayed["draft"], result["draft"]);
@@ -865,13 +838,13 @@ async fn owner_terminal_cleanup_preserves_originals_shared_inputs_and_private_dr
     let original = upload_text_for(&router, A, b"Original resource stays", "attachment").await;
     let shared = upload_text_for(&router, A, b"Shared job copy stays", "content_job").await;
     sqlx::query("INSERT INTO file_references(file_id,reference_kind,reference_id) VALUES($1,'note_revision','protected-owned-revision')").bind(&shared).execute(&store.db).await.unwrap();
-    let (_,created)=call(&router,"POST","/me/content_jobs",Some(A),Some(json!({"client_job_id":"legacy-owner-cleanup","kind":"extraction","text":"Question","file_ids":[legacy,original,shared]}))).await;
+    let (_,created)=call(&router,"POST","/content_jobs",Some(A),Some(json!({"client_job_id":"legacy-owner-cleanup","kind":"extraction","text":"Question","file_ids":[legacy,original,shared]}))).await;
     let id = created["job_id"].as_str().unwrap();
     assert_eq!(
         call(
             &router,
             "DELETE",
-            &format!("/me/content_jobs/{id}/inputs"),
+            &format!("/content_jobs/{id}/inputs"),
             Some(A),
             None
         )
@@ -883,7 +856,7 @@ async fn owner_terminal_cleanup_preserves_originals_shared_inputs_and_private_dr
         call(
             &router,
             "DELETE",
-            &format!("/me/content_jobs/{id}/inputs"),
+            &format!("/content_jobs/{id}/inputs"),
             Some(B),
             None
         )
@@ -897,7 +870,7 @@ async fn owner_terminal_cleanup_preserves_originals_shared_inputs_and_private_dr
         let result = call(
             &router,
             "GET",
-            &format!("/me/content_jobs/{id}"),
+            &format!("/content_jobs/{id}"),
             Some(A),
             None,
         )
@@ -913,7 +886,7 @@ async fn owner_terminal_cleanup_preserves_originals_shared_inputs_and_private_dr
     let (status, cleaned) = call(
         &router,
         "DELETE",
-        &format!("/me/content_jobs/{id}/inputs"),
+        &format!("/content_jobs/{id}/inputs"),
         Some(A),
         None,
     )
@@ -923,28 +896,22 @@ async fn owner_terminal_cleanup_preserves_originals_shared_inputs_and_private_dr
     assert_eq!(cleaned["protected_originals_or_shared_inputs"], 2);
     for file in [&original, &shared] {
         assert_eq!(
-            call(&router, "GET", &format!("/me/files/{file}"), Some(A), None)
+            call(&router, "GET", &format!("/files/{file}"), Some(A), None)
                 .await
                 .0,
             StatusCode::OK
         );
     }
     assert_eq!(
-        call(
-            &router,
-            "GET",
-            &format!("/me/files/{legacy}"),
-            Some(A),
-            None
-        )
-        .await
-        .0,
+        call(&router, "GET", &format!("/files/{legacy}"), Some(A), None)
+            .await
+            .0,
         StatusCode::NOT_FOUND
     );
     let (_, repeated) = call(
         &router,
         "DELETE",
-        &format!("/me/content_jobs/{id}/inputs"),
+        &format!("/content_jobs/{id}/inputs"),
         Some(A),
         None,
     )
@@ -954,7 +921,7 @@ async fn owner_terminal_cleanup_preserves_originals_shared_inputs_and_private_dr
         call(
             &router,
             "GET",
-            &format!("/me/content_jobs/{id}"),
+            &format!("/content_jobs/{id}"),
             Some(A),
             None
         )
@@ -982,7 +949,7 @@ async fn run_http_cortex_error_case(
     let (status, created) = call(
         &router,
         "POST",
-        "/me/content_jobs",
+        "/content_jobs",
         Some(A),
         Some(json!({
             "client_job_id": client_job_id,
@@ -999,7 +966,7 @@ async fn run_http_cortex_error_case(
         let (_, cur) = call(
             &router,
             "GET",
-            &format!("/me/content_jobs/{job_id}"),
+            &format!("/content_jobs/{job_id}"),
             Some(A),
             None,
         )

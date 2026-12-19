@@ -1,4 +1,4 @@
-//! Owner working copies of notes (`/me/notes`): create, read, list, sync feed,
+//! Owner working copies of notes (`/notes`): create, read, list, sync feed,
 //! replace, change and delete.
 //!
 //! The owner always comes from the gateway identity. Every query filters by that
@@ -326,7 +326,7 @@ fn update_key(idempotency_key: Option<&str>) -> R<String> {
 
 // Reads -------------------------------------------------------------------------
 
-/// The views of `GET /me/notes/{note_id}`.
+/// The views of `GET /notes/{note_id}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Original,
@@ -463,7 +463,7 @@ pub async fn get(store: &Store, owner: &str, note_id: &str, view: View) -> R<Val
     Ok(out)
 }
 
-/// Query of `GET /me/notes`. All values are raw query strings.
+/// Query of `GET /notes`. All values are raw query strings.
 #[derive(Debug, Default)]
 pub struct ListQuery {
     pub q: Option<String>,
@@ -1023,7 +1023,7 @@ pub async fn patch(
     Ok((out, result.revision))
 }
 
-/// Parse `{"auto_sync_enabled": true | false}` for `PATCH /me/notes/{note_id}/auto-sync`.
+/// Parse `{"auto_sync_enabled": true | false}` for `PATCH /notes/{note_id}/auto-sync`.
 pub fn parse_auto_sync_body(raw: &[u8]) -> R<bool> {
     let body = parse_body(raw)?;
     allow(&body, &["auto_sync_enabled"], "")?;

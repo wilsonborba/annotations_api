@@ -1,4 +1,4 @@
-//! Owner working-copy routes under `/me/notes`. The owner is the gateway identity
+//! Owner working-copy routes under `/notes`. The owner is the gateway identity
 //! (`x-uuid`); the gateway removes that header from client requests. Business rules
 //! live in `domain::notes`.
 use crate::domain::{
@@ -26,28 +26,28 @@ pub const DISPLAY_NAME_HEADER: &str = "x-display-name";
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/me/notes", get(list).post(create))
-        .route("/me/reports/destination", get(reports_destination))
+        .route("/notes", get(list).post(create))
+        .route("/reports/destination", get(reports_destination))
         .route(
-            "/me/notes/{note_id}",
+            "/notes/{note_id}",
             get(detail).put(replace).patch(change).delete(remove),
         )
-        .route("/me/notes/{note_id}/auto-sync", patch(set_auto_sync))
-        .route("/me/notes/{note_id}/reports", post(register_report_ref))
+        .route("/notes/{note_id}/auto-sync", patch(set_auto_sync))
+        .route("/notes/{note_id}/reports", post(register_report_ref))
         .route(
-            "/me/notes/{note_id}/reports/delete-preview",
+            "/notes/{note_id}/reports/delete-preview",
             get(report_delete_preview),
         )
         .route(
-            "/me/notes/{note_id}/reports/retry-cleanup",
+            "/notes/{note_id}/reports/retry-cleanup",
             post(retry_report_cleanup),
         )
         .route(
-            "/me/notes/{note_id}/publication",
+            "/notes/{note_id}/publication",
             get(publication_detail).put(publish).delete(unpublish),
         )
         .route(
-            "/me/notes/{note_id}/certifications/prepared",
+            "/notes/{note_id}/certifications/prepared",
             post(create_prepared_certification),
         )
         .layer(DefaultBodyLimit::max(notes::MAX_BODY_BYTES + 1))

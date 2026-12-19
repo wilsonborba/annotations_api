@@ -1,4 +1,4 @@
-//! Public discovery: `/notes` search and shuffled browsing, the public reader,
+//! Public discovery: `/public/notes` search and shuffled browsing, the public reader,
 //! public authors and projects, and the `/catalog` review. SQLite stands in for
 //! PostgreSQL and the in-memory document store for CouchDB.
 use annotations_api::{
@@ -119,7 +119,7 @@ async fn note(
     if representations.as_object().unwrap().len() == 2 {
         body["main_representation"] = json!("original");
     }
-    let r = call(router, "POST", "/me/notes", Some(owner), None, Some(body)).await;
+    let r = call(router, "POST", "/notes", Some(owner), None, Some(body)).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     let revisions = r.body["revisions"]
         .as_array()
@@ -165,7 +165,7 @@ async fn publish_as(
     let r = call(
         router,
         "PUT",
-        &format!("/me/notes/{note_id}/publication"),
+        &format!("/notes/{note_id}/publication"),
         Some(owner),
         Some(if_match),
         Some(json!({"language": language, "representations": reps})),
@@ -190,7 +190,7 @@ async fn unpublish(router: &Router, owner: &str, note_id: &str, if_match: &str) 
     let r = call(
         router,
         "DELETE",
-        &format!("/me/notes/{note_id}/publication"),
+        &format!("/notes/{note_id}/publication"),
         Some(owner),
         Some(if_match),
         None,
@@ -230,7 +230,7 @@ async fn walk(router: &Router, query: &str, token: &str, limit: usize) -> Vec<St
     let mut out: Vec<String> = vec![];
     let mut cursor: Option<String> = None;
     loop {
-        let mut uri = format!("/notes?limit={limit}&browse_token={token}{query}");
+        let mut uri = format!("/public/notes?limit={limit}&browse_token={token}{query}");
         if let Some(c) = &cursor {
             uri.push_str(&format!("&cursor={c}"));
         }
@@ -274,10 +274,14 @@ async fn same_browse_token_gives_same_order_and_cursor_gives_no_duplicates() {
     let (store, router) = setup().await;
     let all = five_authors(&router, [3, 3, 3, 3, 3]).await;
 
-    let first = get(&router, "/notes?limit=4").await;
+    let first = get(&router, "/public/notes?limit=4").await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
     let token = first.body["browse_token"].as_str().unwrap().to_string();
-    let again = get(&router, &format!("/notes?limit=4&browse_token={token}")).await;
+    let again = get(
+        &router,
+        &format!("/public/notes?limit=4&browse_token={token}"),
+    )
+    .await;
     assert_eq!(ids(&first), ids(&again));
     assert_eq!(first.body["next_cursor"], again.body["next_cursor"]);
 
@@ -315,22 +319,26 @@ async fn same_browse_token_gives_same_order_and_cursor_gives_no_duplicates() {
     assert_eq!(walk(&router, "", &token, 4).await, order);
     let fresh = get(
         &router,
-        "/notes?limit=100&browse_token=4102444800.0123456789abcdef",
+        "/public/notes?limit=100&browse_token=4102444800.0123456789abcdef",
     )
     .await;
     assert!(ids(&fresh).contains(&late));
 
     // Errors.
-    let r = get(&router, "/notes?cursor=0.x").await;
+    let r = get(&router, "/public/notes?cursor=0.x").await;
     assert_eq!(r.body["code"], "browse_token_required");
-    let r = get(&router, &format!("/notes?cursor=zz&browse_token={token}")).await;
+    let r = get(
+        &router,
+        &format!("/public/notes?cursor=zz&browse_token={token}"),
+    )
+    .await;
     assert_eq!(r.body["code"], "invalid_cursor");
-    let r = get(&router, "/notes?browse_token=nope").await;
+    let r = get(&router, "/public/notes?browse_token=nope").await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(r.body["code"], "invalid_browse_token");
-    let r = get(&router, "/notes?limit=0").await;
+    let r = get(&router, "/public/notes?limit=0").await;
     assert_eq!(r.body["code"], "invalid_limit");
-    let r = get(&router, &format!("/notes?q={}", "a".repeat(201))).await;
+    let r = get(&router, &format!("/public/notes?q={}", "a".repeat(201))).await;
     assert_eq!(r.body["code"], "query_too_long");
 }
 
@@ -351,7 +359,7 @@ async fn first_page_of_five_authors_shows_every_author_before_repeats() {
     ] {
         let r = get(
             &router,
-            &format!("/notes?limit=10&browse_token=4102444800.{seed}"),
+            &format!("/public/notes?limit=10&browse_token=4102444800.{seed}"),
         )
         .await;
         let items = r.body["items"].as_array().unwrap();
@@ -381,18 +389,18 @@ async fn unpublish_removes_the_note_from_search_at_once() {
     let (id, rev) = typed_note(&router, A, "n1", "Photosynthesis basics", "Light reactions").await;
     publish_typed(&router, A, &id, &rev).await;
     let token = "4102444800.0123456789abcdef";
-    let query = format!("/notes?q=photosynthesis&browse_token={token}");
+    let query = format!("/public/notes?q=photosynthesis&browse_token={token}");
     assert_eq!(ids(&get(&router, &query).await), vec![id.clone()]);
     assert_eq!(
-        get(&router, &format!("/notes/{id}")).await.status,
+        get(&router, &format!("/public/notes/{id}")).await.status,
         StatusCode::OK
     );
 
     unpublish(&router, A, &id, "1").await;
     assert!(ids(&get(&router, &query).await).is_empty());
-    assert!(ids(&get(&router, &format!("/notes?browse_token={token}")).await).is_empty());
-    assert!(ids(&get(&router, "/notes?q=light").await).is_empty());
-    let r = get(&router, &format!("/notes/{id}")).await;
+    assert!(ids(&get(&router, &format!("/public/notes?browse_token={token}")).await).is_empty());
+    assert!(ids(&get(&router, "/public/notes?q=light").await).is_empty());
+    let r = get(&router, &format!("/public/notes/{id}")).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert_eq!(r.body["code"], "not_found");
     for table in [
@@ -434,7 +442,7 @@ async fn untagged_note_is_found_by_title_summary_typed_text_author_language_and_
     let project = call(
         &router,
         "POST",
-        "/me/projects",
+        "/projects",
         Some(A),
         None,
         Some(json!({"name": "Plants", "visibility": "public"})),
@@ -447,7 +455,7 @@ async fn untagged_note_is_found_by_title_summary_typed_text_author_language_and_
     let r = call(
         &router,
         "PUT",
-        &format!("/me/projects/{project}/notes/{id}"),
+        &format!("/projects/{project}/notes/{id}"),
         Some(A),
         None,
         None,
@@ -459,38 +467,40 @@ async fn untagged_note_is_found_by_title_summary_typed_text_author_language_and_
     let author = author_of(&store, A).await;
     let one = |r: Reply| ids(&r) == vec![id.clone()];
     // Title, summary, Typed text after the summary, a word prefix, any case.
-    assert!(one(get(&router, "/notes?q=chloroplast").await));
-    assert!(one(get(&router, "/notes?q=ATLAS%20chloro").await));
-    assert!(one(get(&router, "/notes?q=zygomorphic").await));
-    let summary_word = get(&router, "/notes?q=sunlight").await;
+    assert!(one(get(&router, "/public/notes?q=chloroplast").await));
+    assert!(one(get(&router, "/public/notes?q=ATLAS%20chloro").await));
+    assert!(one(get(&router, "/public/notes?q=zygomorphic").await));
+    let summary_word = get(&router, "/public/notes?q=sunlight").await;
     assert!(one(summary_word));
-    let r = get(&router, &format!("/notes/{id}")).await;
+    let r = get(&router, &format!("/public/notes/{id}")).await;
     let summary = r.body["summary"].as_str().unwrap();
     assert!(summary.starts_with("Leaves capture sunlight"));
     assert!(!summary.contains("Zygomorphic"));
     assert!(summary.chars().count() <= 200);
     assert_eq!(r.body["tags"], json!([]));
     // Author, language and public project filters.
-    let by_author = get(&router, &format!("/notes?author_id={author}")).await;
+    let by_author = get(&router, &format!("/public/notes?author_id={author}")).await;
     let mut found = ids(&by_author);
     found.sort();
     let mut expected = vec![id.clone(), sibling.clone()];
     expected.sort();
     assert_eq!(found, expected);
-    assert!(one(get(&router, "/notes?language=th").await));
-    assert!(one(
-        get(&router, &format!("/notes?project_id={project}")).await
-    ));
+    assert!(one(get(&router, "/public/notes?language=th").await));
     assert!(one(get(
         &router,
-        &format!("/notes?q=leaves&author_id={author}&language=th")
+        &format!("/public/notes?project_id={project}")
+    )
+    .await));
+    assert!(one(get(
+        &router,
+        &format!("/public/notes?q=leaves&author_id={author}&language=th")
     )
     .await));
     // Several words must all match; no match gives an empty list.
-    assert!(ids(&get(&router, "/notes?q=chloroplast%20roots").await).is_empty());
-    assert!(ids(&get(&router, "/notes?q=%21%21").await).is_empty());
-    assert!(ids(&get(&router, "/notes?q=leaves&language=th&tag=x").await).is_empty());
-    let r = get(&router, "/notes?author_id=bad%20id").await;
+    assert!(ids(&get(&router, "/public/notes?q=chloroplast%20roots").await).is_empty());
+    assert!(ids(&get(&router, "/public/notes?q=%21%21").await).is_empty());
+    assert!(ids(&get(&router, "/public/notes?q=leaves&language=th&tag=x").await).is_empty());
+    let r = get(&router, "/public/notes?author_id=bad%20id").await;
     assert_eq!(r.body["code"], "invalid_filter");
 }
 
@@ -509,7 +519,7 @@ async fn public_tags_are_the_tags_saved_at_publication() {
     let r = call(
         &router,
         "PATCH",
-        &format!("/me/notes/{id}"),
+        &format!("/notes/{id}"),
         Some(A),
         Some("1"),
         Some(json!({"metadata": {"tags": ["Secret plan"]}})),
@@ -517,22 +527,22 @@ async fn public_tags_are_the_tags_saved_at_publication() {
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 
-    let public = get(&router, &format!("/notes/{id}")).await;
+    let public = get(&router, &format!("/public/notes/{id}")).await;
     assert_eq!(public.body["tags"], json!(["Biology"]));
     assert_eq!(
-        ids(&get(&router, "/notes?tag=BIOLOGY").await),
+        ids(&get(&router, "/public/notes?tag=BIOLOGY").await),
         vec![id.clone()]
     );
     assert_eq!(
-        ids(&get(&router, "/notes?q=biology").await),
+        ids(&get(&router, "/public/notes?q=biology").await),
         vec![id.clone()]
     );
-    assert!(ids(&get(&router, "/notes?tag=secret%20plan").await).is_empty());
-    assert!(ids(&get(&router, "/notes?q=secret").await).is_empty());
+    assert!(ids(&get(&router, "/public/notes?tag=secret%20plan").await).is_empty());
+    assert!(ids(&get(&router, "/public/notes?q=secret").await).is_empty());
     let owner = call(
         &router,
         "GET",
-        &format!("/me/notes/{id}/publication"),
+        &format!("/notes/{id}/publication"),
         Some(A),
         None,
         None,
@@ -542,13 +552,13 @@ async fn public_tags_are_the_tags_saved_at_publication() {
 
     // Republish makes the current tags public.
     publish_as(&router, A, &id, "1", "en", json!({"typed": revs[0].1})).await;
-    let public = get(&router, &format!("/notes/{id}")).await;
+    let public = get(&router, &format!("/public/notes/{id}")).await;
     assert_eq!(public.body["tags"], json!(["Secret plan"]));
     assert_eq!(
-        ids(&get(&router, "/notes?tag=secret%20plan").await),
+        ids(&get(&router, "/public/notes?tag=secret%20plan").await),
         vec![id.clone()]
     );
-    assert!(ids(&get(&router, "/notes?tag=biology").await).is_empty());
+    assert!(ids(&get(&router, "/public/notes?tag=biology").await).is_empty());
 
     unpublish(&router, A, &id, "2").await;
     assert_eq!(
@@ -577,14 +587,14 @@ async fn reader_opens_the_main_view_and_switches_only_when_both_are_published() 
     let (o, t) = (rev("original"), rev("typed"));
     // Typed only: the main Original is not published, so Typed opens.
     publish_as(&router, A, &id, "0", "en", json!({"typed": t})).await;
-    let r = get(&router, &format!("/notes/{id}")).await;
+    let r = get(&router, &format!("/public/notes/{id}")).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body["default_view"], "typed");
     assert_eq!(r.body["views"], json!(["typed"]));
     assert_eq!(r.body["can_switch_view"], false);
     assert_eq!(r.body["representations"].as_array().unwrap().len(), 1);
     assert_eq!(r.body["representations"][0]["representation"], "typed");
-    let r = get(&router, &format!("/notes/{id}?view=original")).await;
+    let r = get(&router, &format!("/public/notes/{id}?view=original")).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 
     // Both: the main Original opens and the switch is available.
@@ -597,25 +607,29 @@ async fn reader_opens_the_main_view_and_switches_only_when_both_are_published() 
         json!({"original": o, "typed": t}),
     )
     .await;
-    let r = get(&router, &format!("/notes/{id}")).await;
+    let r = get(&router, &format!("/public/notes/{id}")).await;
     assert_eq!(r.body["default_view"], "original");
     assert_eq!(r.body["can_switch_view"], true);
     assert_eq!(r.body["representations"].as_array().unwrap().len(), 1);
     assert_eq!(r.body["representations"][0]["representation"], "original");
-    let r = get(&router, &format!("/notes/{id}?view=typed&language=en")).await;
+    let r = get(
+        &router,
+        &format!("/public/notes/{id}?view=typed&language=en"),
+    )
+    .await;
     assert_eq!(r.body["representations"][0]["representation"], "typed");
-    let list = get(&router, "/notes").await;
+    let list = get(&router, "/public/notes").await;
     assert_eq!(list.body["items"][0]["views"], json!(["original", "typed"]));
     assert_eq!(list.body["items"][0]["can_switch_view"], true);
     assert!(list.body["items"][0].get("representations").is_none());
 
-    let r = get(&router, &format!("/notes/{id}?language=th")).await;
+    let r = get(&router, &format!("/public/notes/{id}?language=th")).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
-    let r = get(&router, &format!("/notes/{id}?view=both")).await;
+    let r = get(&router, &format!("/public/notes/{id}?view=both")).await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(r.body["code"], "invalid_view");
     assert_eq!(
-        get(&router, "/notes/missing").await.status,
+        get(&router, "/public/notes/missing").await.status,
         StatusCode::NOT_FOUND
     );
 }
@@ -628,7 +642,7 @@ async fn authors_and_projects_show_public_content_only() {
         let r = call(
             &router,
             "POST",
-            "/me/projects",
+            "/projects",
             Some(A),
             None,
             Some(json!({"name": name, "visibility": "public"})),
@@ -639,7 +653,7 @@ async fn authors_and_projects_show_public_content_only() {
     let private = call(
         &router,
         "POST",
-        "/me/projects",
+        "/projects",
         Some(A),
         None,
         Some(json!({"name": "Hidden"})),
@@ -652,7 +666,7 @@ async fn authors_and_projects_show_public_content_only() {
     let author = author_of(&store, A).await;
 
     // An author with only public projects is public; names come from owners.
-    let r = get(&router, &format!("/authors/{author}")).await;
+    let r = get(&router, &format!("/public/authors/{author}")).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body, json!({"author_id": author, "name": null}));
     sqlx::query("UPDATE owners SET display_name='Ana' WHERE id=$1")
@@ -661,7 +675,9 @@ async fn authors_and_projects_show_public_content_only() {
         .await
         .unwrap();
     assert_eq!(
-        get(&router, &format!("/authors/{author}")).await.body["name"],
+        get(&router, &format!("/public/authors/{author}"))
+            .await
+            .body["name"],
         "Ana"
     );
 
@@ -671,7 +687,7 @@ async fn authors_and_projects_show_public_content_only() {
     loop {
         let r = get(
             &router,
-            &format!("/authors/{author}/projects?limit=2{cursor}"),
+            &format!("/public/authors/{author}/projects?limit=2{cursor}"),
         )
         .await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -686,15 +702,17 @@ async fn authors_and_projects_show_public_content_only() {
     }
     public_projects.sort();
     assert_eq!(seen, public_projects);
-    let r = get(&router, &format!("/projects/{}", public_projects[0])).await;
+    let r = get(&router, &format!("/public/projects/{}", public_projects[0])).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["note_count"], 0);
     assert_eq!(
-        get(&router, &format!("/projects/{private}")).await.status,
+        get(&router, &format!("/public/projects/{private}"))
+            .await
+            .status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        get(&router, "/projects/unknown").await.status,
+        get(&router, "/public/projects/unknown").await.status,
         StatusCode::NOT_FOUND
     );
 
@@ -713,18 +731,24 @@ async fn authors_and_projects_show_public_content_only() {
         .await
         .unwrap();
     assert_eq!(
-        get(&router, "/authors/author-b").await.status,
+        get(&router, "/public/authors/author-b").await.status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        get(&router, "/authors/author-b/projects").await.status,
+        get(&router, "/public/authors/author-b/projects")
+            .await
+            .status,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        get(&router, "/authors/unknown").await.status,
+        get(&router, "/public/authors/unknown").await.status,
         StatusCode::NOT_FOUND
     );
-    let r = get(&router, &format!("/authors/{author}/projects?cursor=a%20b")).await;
+    let r = get(
+        &router,
+        &format!("/public/authors/{author}/projects?cursor=a%20b"),
+    )
+    .await;
     assert_eq!(r.body["code"], "invalid_cursor");
 }
 
@@ -755,7 +779,7 @@ async fn public_responses_show_no_private_data() {
     let r = call(
         &router,
         "PATCH",
-        &format!("/me/notes/{open}"),
+        &format!("/notes/{open}"),
         Some(A),
         Some("1"),
         Some(json!({"metadata": {"title": "Private retitle", "tags": ["Hidden tag"]}})),
@@ -765,7 +789,7 @@ async fn public_responses_show_no_private_data() {
     let r = call(
         &router,
         "PUT",
-        &format!("/me/notes/{open}"),
+        &format!("/notes/{open}"),
         Some(A),
         Some("2"),
         Some(json!({"representation": "typed", "document": typed("Unpublished draft words")})),
@@ -798,7 +822,7 @@ async fn public_responses_show_no_private_data() {
         let r = call(
             &router,
             "POST",
-            "/me/projects",
+            "/projects",
             Some(A),
             None,
             Some(json!({"name": name, "visibility": visibility})),
@@ -811,7 +835,7 @@ async fn public_responses_show_no_private_data() {
         call(
             &router,
             "PUT",
-            &format!("/me/projects/{course}/notes/{n}"),
+            &format!("/projects/{course}/notes/{n}"),
             Some(A),
             None,
             None,
@@ -821,7 +845,7 @@ async fn public_responses_show_no_private_data() {
     call(
         &router,
         "PUT",
-        &format!("/me/projects/{hidden}/notes/{open}"),
+        &format!("/projects/{hidden}/notes/{open}"),
         Some(A),
         None,
         None,
@@ -838,27 +862,27 @@ async fn public_responses_show_no_private_data() {
     let mut text = String::new();
     let mut checked = vec![];
     for uri in [
-        "/notes".to_string(),
-        "/notes?q=open".to_string(),
-        "/notes?q=secret".to_string(),
-        "/notes?q=draft".to_string(),
-        "/notes?q=retitle".to_string(),
-        "/notes?q=unpublished".to_string(),
-        "/notes?q=withdrawn".to_string(),
-        "/notes?q=room".to_string(),
-        "/notes?tag=hidden%20tag".to_string(),
-        "/notes?tag=draft%20tag".to_string(),
-        format!("/notes?project_id={course}"),
-        format!("/notes?project_id={hidden}"),
-        format!("/notes?author_id={author}"),
-        format!("/notes/{open}"),
-        format!("/notes/{open}?view=typed"),
-        format!("/notes/{draft}"),
-        format!("/notes/{gone}"),
-        format!("/authors/{author}"),
-        format!("/authors/{author}/projects"),
-        format!("/projects/{course}"),
-        format!("/projects/{hidden}"),
+        "/public/notes".to_string(),
+        "/public/notes?q=open".to_string(),
+        "/public/notes?q=secret".to_string(),
+        "/public/notes?q=draft".to_string(),
+        "/public/notes?q=retitle".to_string(),
+        "/public/notes?q=unpublished".to_string(),
+        "/public/notes?q=withdrawn".to_string(),
+        "/public/notes?q=room".to_string(),
+        "/public/notes?tag=hidden%20tag".to_string(),
+        "/public/notes?tag=draft%20tag".to_string(),
+        format!("/public/notes?project_id={course}"),
+        format!("/public/notes?project_id={hidden}"),
+        format!("/public/notes?author_id={author}"),
+        format!("/public/notes/{open}"),
+        format!("/public/notes/{open}?view=typed"),
+        format!("/public/notes/{draft}"),
+        format!("/public/notes/{gone}"),
+        format!("/public/authors/{author}"),
+        format!("/public/authors/{author}/projects"),
+        format!("/public/projects/{course}"),
+        format!("/public/projects/{hidden}"),
         "/catalog".to_string(),
     ] {
         let r = get(&router, &uri).await;
@@ -894,7 +918,7 @@ async fn public_responses_show_no_private_data() {
 
     // Lists hold the published note only; counts hold published notes only.
     let status = |uri: &str| checked.iter().find(|c| c.0 == uri).unwrap();
-    for uri in ["/notes", "/notes?q=open"] {
+    for uri in ["/public/notes", "/public/notes?q=open"] {
         let (_, code, body) = status(uri);
         assert_eq!(*code, StatusCode::OK);
         assert_eq!(body["items"].as_array().unwrap().len(), 1, "{uri}");
@@ -904,32 +928,38 @@ async fn public_responses_show_no_private_data() {
         assert_eq!(body["items"][0]["summary"], "Open text");
     }
     for uri in [
-        "/notes?q=secret",
-        "/notes?q=draft",
-        "/notes?q=room",
-        "/notes?tag=hidden%20tag",
+        "/public/notes?q=secret",
+        "/public/notes?q=draft",
+        "/public/notes?q=room",
+        "/public/notes?tag=hidden%20tag",
     ] {
         assert!(
             status(uri).2["items"].as_array().unwrap().is_empty(),
             "{uri}"
         );
     }
-    assert_eq!(status(&format!("/projects/{course}")).2["note_count"], 1);
-    let projects = &status(&format!("/authors/{author}/projects")).2;
+    assert_eq!(
+        status(&format!("/public/projects/{course}")).2["note_count"],
+        1
+    );
+    let projects = &status(&format!("/public/authors/{author}/projects")).2;
     assert_eq!(projects["items"].as_array().unwrap().len(), 1);
     assert_eq!(projects["items"][0]["note_count"], 1);
     assert_eq!(
-        status(&format!("/projects/{hidden}")).1,
+        status(&format!("/public/projects/{hidden}")).1,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(status(&format!("/notes/{draft}")).1, StatusCode::NOT_FOUND);
+    assert_eq!(
+        status(&format!("/public/notes/{draft}")).1,
+        StatusCode::NOT_FOUND
+    );
     assert!(
-        status(&format!("/notes?project_id={hidden}")).2["items"]
+        status(&format!("/public/notes?project_id={hidden}")).2["items"]
             .as_array()
             .unwrap()
             .is_empty()
     );
-    let reader = &status(&format!("/notes/{open}")).2;
+    let reader = &status(&format!("/public/notes/{open}")).2;
     let document = reader["representations"][0]["document"].to_string();
     assert!(document.contains("Open text"));
 }
@@ -951,7 +981,7 @@ async fn gateway_display_name_updates_and_thai_name_round_trips_without_trusting
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/me/notes")
+                .uri("/notes")
                 .header("x-display-name", encoded.as_str())
                 .header("content-type", "application/json")
                 .body(Body::from(
@@ -974,7 +1004,7 @@ async fn gateway_display_name_updates_and_thai_name_round_trips_without_trusting
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/me/notes")
+                .uri("/notes")
                 .header("x-uuid", "thai-owner")
                 .header("x-display-name", encoded.as_str())
                 .header("content-type", "application/json")
@@ -999,7 +1029,7 @@ async fn gateway_display_name_updates_and_thai_name_round_trips_without_trusting
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/me/projects")
+                .uri("/projects")
                 .header("x-uuid", "thai-owner")
                 .header("x-display-name", encoded.as_str())
                 .header("content-type", "application/json")
@@ -1024,7 +1054,7 @@ async fn gateway_display_name_updates_and_thai_name_round_trips_without_trusting
     let pub_note = call(
         &router,
         "GET",
-        &format!("/notes/{note_id}"),
+        &format!("/public/notes/{note_id}"),
         None,
         None,
         None,
@@ -1037,7 +1067,7 @@ async fn gateway_display_name_updates_and_thai_name_round_trips_without_trusting
     let pub_author = call(
         &router,
         "GET",
-        &format!("/authors/{author_id}"),
+        &format!("/public/authors/{author_id}"),
         None,
         None,
         None,
@@ -1049,7 +1079,7 @@ async fn gateway_display_name_updates_and_thai_name_round_trips_without_trusting
     let pub_project = call(
         &router,
         "GET",
-        &format!("/projects/{project_id}"),
+        &format!("/public/projects/{project_id}"),
         None,
         None,
         None,
@@ -1064,7 +1094,7 @@ async fn gateway_display_name_updates_and_thai_name_round_trips_without_trusting
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri("/me/notes")
+                .uri("/notes")
                 .header("x-uuid", "thai-owner")
                 .header("x-display-name", "Ada%20Lovelace")
                 .body(Body::empty())
@@ -1076,7 +1106,7 @@ async fn gateway_display_name_updates_and_thai_name_round_trips_without_trusting
     let pub_note2 = call(
         &router,
         "GET",
-        &format!("/notes/{note_id}"),
+        &format!("/public/notes/{note_id}"),
         None,
         None,
         None,

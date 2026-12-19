@@ -1,4 +1,4 @@
-//! Publication of a note (`/me/notes/{note_id}/publication`): a fixed public
+//! Publication of a note (`/notes/{note_id}/publication`): a fixed public
 //! snapshot of saved revisions that the owner chose, separate from private saving.
 //!
 //! - The owner publishes Original, Typed or both. Each published representation
@@ -279,7 +279,7 @@ fn not_published() -> NoteError {
 
 // Owner routes ------------------------------------------------------------------
 
-/// `GET /me/notes/{note_id}/publication`: the published representations and their
+/// `GET /notes/{note_id}/publication`: the published representations and their
 /// saved revisions. Returns the body and the publication revision.
 pub async fn get(store: &Store, owner: &str, note_id: &str) -> R<(Value, i64)> {
     owns(store, owner, note_id).await?;
@@ -288,7 +288,7 @@ pub async fn get(store: &Store, owner: &str, note_id: &str) -> R<(Value, i64)> {
     Ok((owner_json(note_id, s.as_ref()), revision))
 }
 
-/// `PUT /me/notes/{note_id}/publication`:
+/// `PUT /notes/{note_id}/publication`:
 /// `{"language": "en", "representations": {"original"?: revision_id, "typed"?: revision_id}}`.
 ///
 /// Replaces the published set with exactly the named representations. Each id must
@@ -454,7 +454,7 @@ pub async fn put(
     get(store, owner, note_id).await
 }
 
-/// `DELETE /me/notes/{note_id}/publication`: unpublish. The working copy, its
+/// `DELETE /notes/{note_id}/publication`: unpublish. The working copy, its
 /// revisions and its sync history stay. Returns the new publication revision.
 pub async fn delete(store: &Store, owner: &str, note_id: &str, if_match: i64) -> R<i64> {
     let now = core::now();

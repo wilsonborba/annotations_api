@@ -157,7 +157,7 @@ async fn a_thirty_page_note_saves_syncs_by_operation_and_publishes() {
     let (status, created) = send(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         &[("content-encoding", "gzip")],
         packed,
     )
@@ -182,14 +182,14 @@ async fn a_thirty_page_note_saves_syncs_by_operation_and_publishes() {
     let (status, changed) = send(
         &router,
         "PATCH",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         &[("if-match", "1")],
         operation,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{changed}");
     assert_eq!(changed["revision"], 2);
-    let (status, detail) = send(&router, "GET", &format!("/me/notes/{note}"), &[], vec![]).await;
+    let (status, detail) = send(&router, "GET", &format!("/notes/{note}"), &[], vec![]).await;
     assert_eq!(status, StatusCode::OK);
     let revision = detail["representations"][0]["revision_id"]
         .as_str()
@@ -201,7 +201,7 @@ async fn a_thirty_page_note_saves_syncs_by_operation_and_publishes() {
     let (status, published) = send(
         &router,
         "PUT",
-        &format!("/me/notes/{note}/publication"),
+        &format!("/notes/{note}/publication"),
         &[("if-match", "0")],
         reply,
     )
@@ -215,7 +215,7 @@ async fn a_broken_gzip_body_is_a_clear_error() {
     let (status, body) = send(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         &[("content-encoding", "gzip")],
         b"not gzip".to_vec(),
     )

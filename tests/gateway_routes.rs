@@ -13,9 +13,11 @@ fn gateway_public(method: &str, path: &str) -> bool {
     let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
     matches!(
         (method, parts.as_slice()),
-        ("GET", ["health" | "ready" | "catalog" | "notes"])
-            | ("GET", ["notes" | "media" | "authors" | "projects", _])
-            | ("GET", ["authors", _, "projects"])
+        ("GET", ["health" | "ready" | "catalog"])
+            | ("GET", ["public", "notes"])
+            | ("GET", ["public", "notes" | "authors" | "projects", _])
+            | ("GET", ["public", "authors", _, "projects"])
+            | ("GET", ["media", _])
             | ("GET", ["links", "preview"])
             | ("POST", ["waitlist"])
             | ("GET" | "PUT" | "PATCH", ["instant", _])
@@ -31,7 +33,20 @@ fn gateway_public(method: &str, path: &str) -> bool {
 
 fn gateway_session(path: &str) -> bool {
     let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
-    matches!(parts.as_slice(), ["models"] | ["models", _] | ["me", _, ..])
+    matches!(
+        parts.as_slice(),
+        ["models"]
+            | ["models", _]
+            | ["notes", ..]
+            | ["reports", "destination"]
+            | ["projects", ..]
+            | ["files", ..]
+            | ["model_downloads", ..]
+            | ["transcriptions", ..]
+            | ["content_jobs", ..]
+            | ["tasks", ..]
+            | ["instant", _, "manager"]
+    )
 }
 
 fn gateway_admin(path: &str) -> bool {
@@ -49,11 +64,15 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/catalog", Access::Public),
     ("POST", "/waitlist", Access::Public),
     ("GET", "/links/preview", Access::Public),
-    ("GET", "/notes", Access::Public),
-    ("GET", "/notes/{note_id}", Access::Public),
-    ("GET", "/authors/{author_id}", Access::Public),
-    ("GET", "/authors/{author_id}/projects", Access::Public),
-    ("GET", "/projects/{project_id}", Access::Public),
+    ("GET", "/public/notes", Access::Public),
+    ("GET", "/public/notes/{note_id}", Access::Public),
+    ("GET", "/public/authors/{author_id}", Access::Public),
+    (
+        "GET",
+        "/public/authors/{author_id}/projects",
+        Access::Public,
+    ),
+    ("GET", "/public/projects/{project_id}", Access::Public),
     ("GET", "/media/{key}", Access::Public),
     ("GET", "/instant/{code}", Access::Public),
     ("PUT", "/instant/{code}", Access::Public),
@@ -74,93 +93,85 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     // Signed-in session routes
     ("GET", "/models", Access::Session),
     ("GET", "/models/{model_version}", Access::Session),
-    ("GET", "/me/notes", Access::Session),
-    ("POST", "/me/notes", Access::Session),
-    ("GET", "/me/reports/destination", Access::Session),
-    ("GET", "/me/instant/{code}/manager", Access::Session),
-    ("GET", "/me/notes/{note_id}", Access::Session),
-    ("PUT", "/me/notes/{note_id}", Access::Session),
-    ("PATCH", "/me/notes/{note_id}", Access::Session),
-    ("PATCH", "/me/notes/{note_id}/auto-sync", Access::Session),
-    ("DELETE", "/me/notes/{note_id}", Access::Session),
-    ("GET", "/me/notes/{note_id}/publication", Access::Session),
-    ("PUT", "/me/notes/{note_id}/publication", Access::Session),
-    ("DELETE", "/me/notes/{note_id}/publication", Access::Session),
+    ("GET", "/notes", Access::Session),
+    ("POST", "/notes", Access::Session),
+    ("GET", "/reports/destination", Access::Session),
+    ("GET", "/instant/{code}/manager", Access::Session),
+    ("GET", "/notes/{note_id}", Access::Session),
+    ("PUT", "/notes/{note_id}", Access::Session),
+    ("PATCH", "/notes/{note_id}", Access::Session),
+    ("PATCH", "/notes/{note_id}/auto-sync", Access::Session),
+    ("DELETE", "/notes/{note_id}", Access::Session),
+    ("GET", "/notes/{note_id}/publication", Access::Session),
+    ("PUT", "/notes/{note_id}/publication", Access::Session),
+    ("DELETE", "/notes/{note_id}/publication", Access::Session),
     (
         "POST",
-        "/me/notes/{note_id}/certifications/prepared",
+        "/notes/{note_id}/certifications/prepared",
         Access::Session,
     ),
-    ("POST", "/me/notes/{note_id}/reports", Access::Session),
+    ("POST", "/notes/{note_id}/reports", Access::Session),
     (
         "GET",
-        "/me/notes/{note_id}/reports/delete-preview",
+        "/notes/{note_id}/reports/delete-preview",
         Access::Session,
     ),
     (
         "POST",
-        "/me/notes/{note_id}/reports/retry-cleanup",
+        "/notes/{note_id}/reports/retry-cleanup",
         Access::Session,
     ),
-    ("GET", "/me/projects", Access::Session),
-    ("POST", "/me/projects", Access::Session),
-    ("GET", "/me/projects/{project_id}", Access::Session),
-    ("PATCH", "/me/projects/{project_id}", Access::Session),
-    ("DELETE", "/me/projects/{project_id}", Access::Session),
+    ("GET", "/projects", Access::Session),
+    ("POST", "/projects", Access::Session),
+    ("GET", "/projects/{project_id}", Access::Session),
+    ("PATCH", "/projects/{project_id}", Access::Session),
+    ("DELETE", "/projects/{project_id}", Access::Session),
     (
         "PUT",
-        "/me/projects/{project_id}/notes/{note_id}",
+        "/projects/{project_id}/notes/{note_id}",
         Access::Session,
     ),
     (
         "DELETE",
-        "/me/projects/{project_id}/notes/{note_id}",
+        "/projects/{project_id}/notes/{note_id}",
         Access::Session,
     ),
-    ("POST", "/me/files", Access::Session),
-    ("GET", "/me/files/{file_id}", Access::Session),
-    ("DELETE", "/me/files/{file_id}", Access::Session),
-    ("GET", "/me/files/{file_id}/content", Access::Session),
-    ("PUT", "/me/files/{file_id}/content", Access::Session),
-    ("POST", "/me/model_downloads", Access::Session),
-    ("GET", "/me/model_downloads/{download_id}", Access::Session),
+    ("POST", "/files", Access::Session),
+    ("GET", "/files/{file_id}", Access::Session),
+    ("DELETE", "/files/{file_id}", Access::Session),
+    ("GET", "/files/{file_id}/content", Access::Session),
+    ("PUT", "/files/{file_id}/content", Access::Session),
+    ("POST", "/model_downloads", Access::Session),
+    ("GET", "/model_downloads/{download_id}", Access::Session),
     (
         "GET",
-        "/me/model_downloads/{download_id}/content",
+        "/model_downloads/{download_id}/content",
         Access::Session,
     ),
-    ("POST", "/me/transcriptions", Access::Session),
-    ("GET", "/me/transcriptions/{run_id}", Access::Session),
-    ("GET", "/me/transcriptions/{run_id}/events", Access::Session),
-    ("PUT", "/me/transcriptions/{run_id}/result", Access::Session),
-    (
-        "POST",
-        "/me/transcriptions/{run_id}/feedback",
-        Access::Session,
-    ),
+    ("POST", "/transcriptions", Access::Session),
+    ("GET", "/transcriptions/{run_id}", Access::Session),
+    ("GET", "/transcriptions/{run_id}/events", Access::Session),
+    ("PUT", "/transcriptions/{run_id}/result", Access::Session),
+    ("POST", "/transcriptions/{run_id}/feedback", Access::Session),
     (
         "DELETE",
-        "/me/transcriptions/{run_id}/execution",
+        "/transcriptions/{run_id}/execution",
         Access::Session,
     ),
-    ("POST", "/me/content_jobs", Access::Session),
-    ("GET", "/me/content_jobs/{job_id}", Access::Session),
-    ("GET", "/me/content_jobs/{job_id}/events", Access::Session),
+    ("POST", "/content_jobs", Access::Session),
+    ("GET", "/content_jobs/{job_id}", Access::Session),
+    ("GET", "/content_jobs/{job_id}/events", Access::Session),
     (
         "DELETE",
-        "/me/content_jobs/{job_id}/execution",
+        "/content_jobs/{job_id}/execution",
         Access::Session,
     ),
-    (
-        "DELETE",
-        "/me/content_jobs/{job_id}/inputs",
-        Access::Session,
-    ),
-    ("GET", "/me/tasks", Access::Session),
-    ("POST", "/me/tasks", Access::Session),
-    ("GET", "/me/tasks/{task_id}", Access::Session),
-    ("PATCH", "/me/tasks/{task_id}", Access::Session),
-    ("DELETE", "/me/tasks/{task_id}", Access::Session),
+    ("DELETE", "/content_jobs/{job_id}/inputs", Access::Session),
+    ("GET", "/tasks", Access::Session),
+    ("POST", "/tasks", Access::Session),
+    ("GET", "/tasks/{task_id}", Access::Session),
+    ("PATCH", "/tasks/{task_id}", Access::Session),
+    ("DELETE", "/tasks/{task_id}", Access::Session),
     // Admin routes
     ("GET", "/logs/stream", Access::Admin),
     ("PUT", "/admin/catalog", Access::Admin),

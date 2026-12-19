@@ -1,4 +1,4 @@
-//! Durable optional Cortex processing routes (`/me/content_jobs`).
+//! Durable optional Cortex processing routes (`/content_jobs`).
 use crate::{
     core::TRANSCRIPTION_LIMITS,
     domain::{App, content_jobs, notes::NoteError},
@@ -21,11 +21,11 @@ use std::{collections::VecDeque, convert::Infallible};
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/me/content_jobs", post(create))
-        .route("/me/content_jobs/{job_id}", get(detail))
-        .route("/me/content_jobs/{job_id}/events", get(events))
-        .route("/me/content_jobs/{job_id}/execution", delete(cancel))
-        .route("/me/content_jobs/{job_id}/inputs", delete(cleanup_inputs))
+        .route("/content_jobs", post(create))
+        .route("/content_jobs/{job_id}", get(detail))
+        .route("/content_jobs/{job_id}/events", get(events))
+        .route("/content_jobs/{job_id}/execution", delete(cancel))
+        .route("/content_jobs/{job_id}/inputs", delete(cleanup_inputs))
         .layer(DefaultBodyLimit::max(1_048_576))
 }
 
