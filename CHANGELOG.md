@@ -1,3 +1,9 @@
+## 2.11.0
+
+- Add `build.rs` reading `ANNOTATIONS_DEPLOYED_AT` (with pure `std::time::SystemTime` ICT UTC+07:00 ISO-8601 fallback) and emitting `cargo:rustc-env=ANNOTATIONS_DEPLOYED_AT` and `cargo:rerun-if-env-changed=ANNOTATIONS_DEPLOYED_AT`.
+- Add public `GET /version` endpoint in `lib/presentation/mod.rs` following Rule 29 (`message.code = "version_retrieved"`, `data.app_id = "annotations"`, `data.version`, `data.deployed_at`) with no database query. Keep `/health` unchanged.
+- Register `GET /version` as public in `tests/gateway_routes.rs` and add unit test coverage.
+
 ## 2.10.0
 
 - Add migration `032_v2_app_releases_apple_platforms.sql` (and SQLite parity `tests/sqlite/032_v2_app_releases_apple_platforms.sql`) widening `app_releases.platform` CHECK to `('android', 'linux-x64', 'macos', 'ios')`.

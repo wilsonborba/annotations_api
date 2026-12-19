@@ -29,6 +29,7 @@ pub fn router(app: App) -> Router {
             "/health",
             get(|| async { Json(serde_json::json!({"status":"ok"})) }),
         )
+        .route("/version", get(version))
         .route("/ready", get(ready))
         .route("/admin/schemas", get(list).post(draft))
         .route(
@@ -61,6 +62,19 @@ pub fn router(app: App) -> Router {
         .layer(axum::middleware::from_fn(logs::request_log))
         .with_state(app)
 }
+async fn version() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "message": {
+            "code": "version_retrieved",
+            "text": "Annotations backend version retrieved."
+        },
+        "data": {
+            "app_id": "annotations",
+            "version": env!("CARGO_PKG_VERSION"),
+            "deployed_at": env!("ANNOTATIONS_DEPLOYED_AT")
+        }
+    }))
+}
 async fn ready(State(app): State<App>) -> Result<Json<serde_json::Value>> {
     app.store.ready().await?;
     Ok(Json(serde_json::json!({"status":"ready"})))
@@ -92,4 +106,48 @@ async fn publish(
         )
         .await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dal::Store;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn version_endpoint_follows_rule_29_without_db_query() {
+        let store = Store::fixture().await;
+        let app = router(App { store });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/version")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["message"]["code"], "version_retrieved");
+        assert_eq!(
+            body["message"]["text"],
+            "Annotations backend version retrieved."
+        );
+        assert_eq!(body["data"]["app_id"], "annotations");
+        assert_eq!(body["data"]["version"], env!("CARGO_PKG_VERSION"));
+        let deployed_at = body["data"]["deployed_at"].as_str().unwrap();
+        assert!(
+            deployed_at.ends_with("+07:00"),
+            "expected ICT +07:00 offset, got {deployed_at}"
+        );
+        assert_eq!(deployed_at.len(), 25, "expected YYYY-MM-DDTHH:MM:SS+07:00");
+    }
 }
