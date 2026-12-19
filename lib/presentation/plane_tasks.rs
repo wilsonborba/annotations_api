@@ -1,4 +1,4 @@
-//! Owner task card routes (`/me/tasks`) backed by Plane Slim on the LAN.
+//! Owner task card routes (`/tasks`) backed by Plane Slim on the LAN.
 use crate::{
     domain::{App, notes::NoteError, plane_tasks},
     presentation::notes::Owner,
@@ -15,11 +15,8 @@ use serde_json::Value;
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/me/tasks", get(list).post(create))
-        .route(
-            "/me/tasks/{task_id}",
-            get(detail).patch(update).delete(remove),
-        )
+        .route("/tasks", get(list).post(create))
+        .route("/tasks/{task_id}", get(detail).patch(update).delete(remove))
         .layer(DefaultBodyLimit::max(65_536))
 }
 

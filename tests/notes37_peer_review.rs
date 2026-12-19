@@ -1,4 +1,4 @@
-//! Owner working-copy routes (`/me/notes`) through the HTTP router. SQLite stands in
+//! Owner working-copy routes (`/notes`) through the HTTP router. SQLite stands in
 //! for PostgreSQL and the in-memory document store for CouchDB.
 use annotations_api::{
     dal::Store,
@@ -103,7 +103,7 @@ fn original(x: i64) -> Value {
     })
 }
 async fn create(router: &Router, owner: &str, body: Value) -> Reply {
-    call(router, "POST", "/me/notes", Some(owner), &[], Some(body)).await
+    call(router, "POST", "/notes", Some(owner), &[], Some(body)).await
 }
 async fn create_original(router: &Router, owner: &str, client: &str, document: Value) -> String {
     let r = create(
@@ -153,7 +153,7 @@ async fn peer_old_predictable_preseed_cannot_be_promoted_and_receipt_is_opaque()
     let created = call(
         &router,
         "POST",
-        &format!("/me/notes/{note}/reports"),
+        &format!("/notes/{note}/reports"),
         Some(A),
         &[],
         Some(json!({"mode":"create","operation_key":op,"project":"peer-project","item":item})),
@@ -185,10 +185,10 @@ async fn peer_project_change_is_409_before_any_second_reports_call() {
     });
     let note = peer_note(&router, "peer-project-note").await;
     let item = json!({"title":"Synthetic chart","template_id":"bar","template_version":1});
-    let first=call(&router,"POST",&format!("/me/notes/{note}/reports"),Some(A),&[],Some(json!({"mode":"create","operation_key":"peer-project-op","project":"project-a","item":item}))).await;
+    let first=call(&router,"POST",&format!("/notes/{note}/reports"),Some(A),&[],Some(json!({"mode":"create","operation_key":"peer-project-op","project":"project-a","item":item}))).await;
     assert_eq!(first.status, StatusCode::CREATED);
     let before = reports.create_calls_count();
-    let changed=call(&router,"POST",&format!("/me/notes/{note}/reports"),Some(A),&[],Some(json!({"mode":"create","operation_key":"peer-project-op","project":"project-b","item":item}))).await;
+    let changed=call(&router,"POST",&format!("/notes/{note}/reports"),Some(A),&[],Some(json!({"mode":"create","operation_key":"peer-project-op","project":"project-b","item":item}))).await;
     assert_eq!(changed.status, StatusCode::CONFLICT);
     assert_eq!(changed.body["code"], "operation_key_conflict");
     assert_eq!(reports.create_calls_count(), before);
@@ -261,7 +261,7 @@ async fn assert_create_delete_race(cascade: bool) {
     });
     let note = peer_note(&router, "peer-race-note").await;
     let create_router = router.clone();
-    let create_uri = format!("/me/notes/{note}/reports");
+    let create_uri = format!("/notes/{note}/reports");
     let creation = tokio::spawn(async move {
         call(&create_router,"POST",&create_uri,Some(A),&[],Some(json!({"mode":"create","operation_key":"peer-race-op","project":"peer-project","item":{"title":"Synthetic race chart","template_id":"bar","template_version":1}}))).await
     });
@@ -277,7 +277,7 @@ async fn assert_create_delete_race(cascade: bool) {
         "remote creation must have happened before note deletion"
     );
     let delete_router = router.clone();
-    let delete_uri = format!("/me/notes/{note}?delete_owned_reports={cascade}");
+    let delete_uri = format!("/notes/{note}?delete_owned_reports={cascade}");
     let mut deletion = tokio::spawn(async move {
         call(
             &delete_router,
@@ -381,14 +381,14 @@ async fn keyless_lost_reply_reuses_pending_receipt_and_cascade_waits_for_recover
         store: store.clone(),
     });
     let note = peer_note(&router, "keyless-recovery").await;
-    let uri = format!("/me/notes/{note}/reports");
+    let uri = format!("/notes/{note}/reports");
     reports.set_drop_next_create_response(true);
     let lost = call(&router, "POST", &uri, Some(A), &[], Some(report_body(None))).await;
     assert_eq!(lost.status, StatusCode::SERVICE_UNAVAILABLE);
     let blocked = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{note}?delete_owned_reports=true"),
+        &format!("/notes/{note}?delete_owned_reports=true"),
         Some(A),
         &[("if-match", "1")],
         None,
@@ -434,7 +434,7 @@ async fn unknown_create_can_still_delete_note_with_existing_keep_reports_choice(
     let lost = call(
         &router,
         "POST",
-        &format!("/me/notes/{note}/reports"),
+        &format!("/notes/{note}/reports"),
         Some(A),
         &[],
         Some(report_body(Some("unknown-keep-op"))),
@@ -444,7 +444,7 @@ async fn unknown_create_can_still_delete_note_with_existing_keep_reports_choice(
     let deleted = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{note}?delete_owned_reports=false"),
+        &format!("/notes/{note}?delete_owned_reports=false"),
         Some(A),
         &[("if-match", "1")],
         None,
@@ -469,7 +469,7 @@ async fn recorded_retry_never_recreates_item_after_reports_deleted_its_idempoten
         store: store.clone(),
     });
     let note = peer_note(&router, "recorded-deleted").await;
-    let uri = format!("/me/notes/{note}/reports");
+    let uri = format!("/notes/{note}/reports");
     let body = report_body(Some("recorded-op"));
     let first = call(&router, "POST", &uri, Some(A), &[], Some(body.clone())).await;
     assert_eq!(first.status, StatusCode::CREATED);
@@ -547,7 +547,7 @@ async fn rejected_receipt_preserves_binding_allows_matching_retry_and_does_not_b
         store: store.clone(),
     });
     let note = peer_note(&router, "rejected-note").await;
-    let uri = format!("/me/notes/{note}/reports");
+    let uri = format!("/notes/{note}/reports");
     let body = report_body(Some("rejected-op"));
     let rejected = call(&router, "POST", &uri, Some(A), &[], Some(body.clone())).await;
     assert_eq!(rejected.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -579,7 +579,7 @@ async fn rejected_receipt_preserves_binding_allows_matching_retry_and_does_not_b
     let rejected = call(
         &router,
         "POST",
-        &format!("/me/notes/{second}/reports"),
+        &format!("/notes/{second}/reports"),
         Some(A),
         &[],
         Some(report_body(Some("rejected-delete-op"))),
@@ -589,7 +589,7 @@ async fn rejected_receipt_preserves_binding_allows_matching_retry_and_does_not_b
     let deleted = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{second}?delete_owned_reports=true"),
+        &format!("/notes/{second}?delete_owned_reports=true"),
         Some(A),
         &[("if-match", "1")],
         None,
@@ -608,7 +608,7 @@ async fn actual_http_delete_outcomes_control_cleanup_and_malformed_200_never_mea
     )));
     let responder = outcome.clone();
     let fake = Router::new().route(
-        "/me/items/{id}",
+        "/items/{id}",
         delete(move |headers: HeaderMap| {
             let response = responder.lock().unwrap().clone();
             async move {
@@ -654,7 +654,7 @@ async fn actual_http_delete_outcomes_control_cleanup_and_malformed_200_never_mea
         let created = call(
             &create_router,
             "POST",
-            &format!("/me/notes/{note}/reports"),
+            &format!("/notes/{note}/reports"),
             Some(A),
             &[],
             Some(report_body(Some("http-delete-op"))),
@@ -673,7 +673,7 @@ async fn actual_http_delete_outcomes_control_cleanup_and_malformed_200_never_mea
         let deleted = call(
             &router,
             "DELETE",
-            &format!("/me/notes/{note}?delete_owned_reports=true"),
+            &format!("/notes/{note}?delete_owned_reports=true"),
             Some(A),
             &[("if-match", "1")],
             None,
@@ -698,7 +698,7 @@ async fn actual_http_delete_outcomes_control_cleanup_and_malformed_200_never_mea
             let retried = call(
                 &router,
                 "POST",
-                &format!("/me/notes/{note}/reports/retry-cleanup"),
+                &format!("/notes/{note}/reports/retry-cleanup"),
                 Some(A),
                 &[],
                 None,
@@ -724,7 +724,7 @@ async fn owned_metadata_get_requires_exact_owner_and_item_identity() {
     ));
     let responder = item.clone();
     let fake = Router::new().route(
-        "/me/items/{id}",
+        "/items/{id}",
         get(move |headers: HeaderMap| {
             let body = responder.lock().unwrap().clone();
             async move {
@@ -760,22 +760,14 @@ async fn annotation_destination_is_automatic_owner_scoped_and_admin_only_overrid
     let router = presentation::router(App {
         store: store.clone(),
     });
-    let destination = call(
-        &router,
-        "GET",
-        "/me/reports/destination",
-        Some(A),
-        &[],
-        None,
-    )
-    .await;
+    let destination = call(&router, "GET", "/reports/destination", Some(A), &[], None).await;
     assert_eq!(destination.status, StatusCode::OK);
     assert_eq!(destination.body["project"], "annotations");
     assert_eq!(destination.body["can_choose_project"], false);
     let admin = call(
         &router,
         "GET",
-        "/me/reports/destination",
+        "/reports/destination",
         Some(A),
         &[("x-access-level", "1")],
         None,
@@ -789,7 +781,7 @@ async fn annotation_destination_is_automatic_owner_scoped_and_admin_only_overrid
     let denied = call(
         &router,
         "POST",
-        &format!("/me/notes/{note_a}/reports"),
+        &format!("/notes/{note_a}/reports"),
         Some(A),
         &[("x-access-level", "2")],
         Some(json!({"mode":"create","project":"cortex","operation_key":"blocked","item":item})),
@@ -804,7 +796,7 @@ async fn annotation_destination_is_automatic_owner_scoped_and_admin_only_overrid
     let first = call(
         &router,
         "POST",
-        &format!("/me/notes/{note_a}/reports"),
+        &format!("/notes/{note_a}/reports"),
         Some(A),
         &[("x-access-level", "2")],
         Some(body.clone()),
@@ -814,7 +806,7 @@ async fn annotation_destination_is_automatic_owner_scoped_and_admin_only_overrid
     let retry = call(
         &router,
         "POST",
-        &format!("/me/notes/{note_a}/reports"),
+        &format!("/notes/{note_a}/reports"),
         Some(A),
         &[("x-access-level", "2")],
         Some(body.clone()),
@@ -824,7 +816,7 @@ async fn annotation_destination_is_automatic_owner_scoped_and_admin_only_overrid
     let second = call(
         &router,
         "POST",
-        &format!("/me/notes/{note_b}/reports"),
+        &format!("/notes/{note_b}/reports"),
         Some("user-b"),
         &[("x-access-level", "2")],
         Some(body.clone()),
@@ -835,7 +827,7 @@ async fn annotation_destination_is_automatic_owner_scoped_and_admin_only_overrid
     let cross = call(
         &router,
         "POST",
-        &format!("/me/notes/{note_a}/reports"),
+        &format!("/notes/{note_a}/reports"),
         Some("user-b"),
         &[("x-access-level", "2")],
         Some(body),
@@ -848,7 +840,7 @@ async fn annotation_destination_is_automatic_owner_scoped_and_admin_only_overrid
             .await
             .unwrap();
     assert_eq!(destinations, vec!["annotations", "annotations"]);
-    let custom = call(&router, "POST", &format!("/me/notes/{note_a}/reports"), Some(A), &[("x-access-level","1")],
+    let custom = call(&router, "POST", &format!("/notes/{note_a}/reports"), Some(A), &[("x-access-level","1")],
         Some(json!({"mode":"create","project":"admin-project","operation_key":"admin-intent","item":item}))).await;
     assert_eq!(custom.status, StatusCode::CREATED, "{}", custom.body);
 }

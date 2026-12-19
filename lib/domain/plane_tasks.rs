@@ -1,4 +1,4 @@
-//! Owner task cards backed by the server-side Plane Slim adapter (`/me/tasks`).
+//! Owner task cards backed by the server-side Plane Slim adapter (`/tasks`).
 //! Each Asodya owner gets an isolated private Plane project container (`owner_plane_containers`).
 //! Plane is the source of truth; credentials and host stay on the server.
 use crate::{
@@ -373,7 +373,7 @@ async fn ensure_container(store: &Store, owner: &str) -> R<Container> {
     })
 }
 
-/// `GET /me/tasks`: list tasks from the caller's isolated Plane container.
+/// `GET /tasks`: list tasks from the caller's isolated Plane container.
 pub async fn list(
     store: &Store,
     owner: &str,
@@ -475,7 +475,7 @@ pub async fn list(
     }))
 }
 
-/// `POST /me/tasks`: create a task in the caller's isolated Plane container.
+/// `POST /tasks`: create a task in the caller's isolated Plane container.
 pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<Value> {
     let body = parse_body(raw)?;
     allow(&body, &["title", "description", "due_date", "status"], "")?;
@@ -545,7 +545,7 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<Value> {
     Ok(to_json(&container, &created))
 }
 
-/// `GET /me/tasks/{task_id}`: read one task from the caller's container.
+/// `GET /tasks/{task_id}`: read one task from the caller's container.
 pub async fn get(store: &Store, owner: &str, task_id: &str) -> R<Value> {
     if !token(task_id) {
         return Err(NoteError::not_found());
@@ -558,7 +558,7 @@ pub async fn get(store: &Store, owner: &str, task_id: &str) -> R<Value> {
     Ok(to_json(&container, &item))
 }
 
-/// `PATCH /me/tasks/{task_id}`: update fields on a task in the caller's container.
+/// `PATCH /tasks/{task_id}`: update fields on a task in the caller's container.
 pub async fn update(store: &Store, owner: &str, task_id: &str, raw: &[u8]) -> R<Value> {
     if !token(task_id) {
         return Err(NoteError::not_found());
@@ -631,7 +631,7 @@ pub async fn update(store: &Store, owner: &str, task_id: &str, raw: &[u8]) -> R<
     Ok(to_json(&container, &updated))
 }
 
-/// `DELETE /me/tasks/{task_id}`: delete a task from the caller's container.
+/// `DELETE /tasks/{task_id}`: delete a task from the caller's container.
 pub async fn delete(store: &Store, owner: &str, task_id: &str) -> R<()> {
     if !token(task_id) {
         return Err(NoteError::not_found());

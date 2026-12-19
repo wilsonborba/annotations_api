@@ -1,4 +1,4 @@
-//! Owner projects (`/me/projects`) and the public project projection.
+//! Owner projects (`/projects`) and the public project projection.
 //!
 //! - A project belongs to one owner, the gateway identity. Its id is a global
 //!   opaque id; names are never used for identity or in URLs.
@@ -127,7 +127,7 @@ pub(crate) fn project_json(row: &sqlx::any::AnyRow) -> Value {
 
 // Owner routes ------------------------------------------------------------------
 
-/// `GET /me/projects/{project_id}`: the owner's project with its revision and the
+/// `GET /projects/{project_id}`: the owner's project with its revision and the
 /// number of its notes. Another owner's project is not found.
 pub async fn get(store: &Store, owner: &str, project_id: &str) -> R<(Value, i64)> {
     let row = sqlx::query(&format!(
@@ -143,7 +143,7 @@ pub async fn get(store: &Store, owner: &str, project_id: &str) -> R<(Value, i64)
     Ok((out, revision))
 }
 
-/// `GET /me/projects`: the owner's private and public projects, newest change
+/// `GET /projects`: the owner's private and public projects, newest change
 /// first, with a keyset cursor.
 pub async fn list(
     store: &Store,
@@ -182,7 +182,7 @@ pub async fn list(
     }))
 }
 
-/// `POST /me/projects`: `{"name": string, "visibility"?: "private" | "public"}`.
+/// `POST /projects`: `{"name": string, "visibility"?: "private" | "public"}`.
 /// New projects are private unless the owner asks for public.
 pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<(Value, i64)> {
     let body = body(raw)?;
@@ -225,7 +225,7 @@ pub async fn create(store: &Store, owner: &str, raw: &[u8]) -> R<(Value, i64)> {
     get(store, owner, &project_id).await
 }
 
-/// `PATCH /me/projects/{project_id}`: `{"name"?: string, "visibility"?: ...}` with
+/// `PATCH /projects/{project_id}`: `{"name"?: string, "visibility"?: ...}` with
 /// the project revision in If-Match. Notes keep their own visibility.
 pub async fn patch(
     store: &Store,
@@ -305,7 +305,7 @@ pub async fn patch(
     get(store, owner, project_id).await
 }
 
-/// `DELETE /me/projects/{project_id}` with the project revision in If-Match.
+/// `DELETE /projects/{project_id}` with the project revision in If-Match.
 /// Removes the project and its memberships; every note stays. Member notes get an
 /// `upsert` row in the sync feed, because their project list changed.
 pub async fn delete(store: &Store, owner: &str, project_id: &str, if_match: i64) -> R<()> {
@@ -405,7 +405,7 @@ async fn lock_both(
     Ok(())
 }
 
-/// `PUT /me/projects/{project_id}/notes/{note_id}` with an empty body or `{}`.
+/// `PUT /projects/{project_id}/notes/{note_id}` with an empty body or `{}`.
 /// Adds the membership; a second call changes nothing. Returns whether it was new.
 pub async fn add_note(
     store: &Store,
@@ -437,7 +437,7 @@ pub async fn add_note(
     Ok(added)
 }
 
-/// `DELETE /me/projects/{project_id}/notes/{note_id}`: removes the membership only.
+/// `DELETE /projects/{project_id}/notes/{note_id}`: removes the membership only.
 /// The note stays. Removing a membership that does not exist changes nothing.
 pub async fn remove_note(store: &Store, owner: &str, project_id: &str, note_id: &str) -> R<()> {
     let mut tx = store.db.begin().await?;

@@ -1,4 +1,4 @@
-//! Owner project routes under `/me/projects`. The owner is the gateway identity
+//! Owner project routes under `/projects`. The owner is the gateway identity
 //! (`x-uuid`). Business rules live in `domain::projects`.
 use super::notes::{Owner, if_match_from, tagged};
 use crate::domain::{App, notes::NoteError, projects};
@@ -14,13 +14,13 @@ use serde_json::Value;
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/me/projects", get(list).post(create))
+        .route("/projects", get(list).post(create))
         .route(
-            "/me/projects/{project_id}",
+            "/projects/{project_id}",
             get(detail).patch(change).delete(remove),
         )
         .route(
-            "/me/projects/{project_id}/notes/{note_id}",
+            "/projects/{project_id}/notes/{note_id}",
             put(add_note).delete(remove_note),
         )
         .layer(DefaultBodyLimit::max(projects::MAX_BODY_BYTES + 1))
