@@ -25,9 +25,14 @@ fn gateway_public(method: &str, path: &str) -> bool {
             | ("PUT" | "PATCH" | "DELETE", ["instant", _, "items", _])
             | ("GET", ["instant", _, "files", _])
             | ("PUT", ["instant", _, "files", _, "content"])
-            | ("GET", ["downloads", "android" | "linux-x64"])
+            | (
+                "GET",
+                ["downloads", "android" | "linux-x64" | "macos" | "ios"]
+            )
             | ("GET" | "HEAD", ["downloads", "android", "apk"])
             | ("GET" | "HEAD", ["downloads", "linux-x64", "tar.gz"])
+            | ("GET" | "HEAD", ["downloads", "macos", "development.zip"])
+            | ("GET" | "HEAD", ["downloads", "ios", "manual.ipa"])
     )
 }
 
@@ -90,6 +95,12 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/downloads/linux-x64", Access::Public),
     ("GET", "/downloads/linux-x64/tar.gz", Access::Public),
     ("HEAD", "/downloads/linux-x64/tar.gz", Access::Public),
+    ("GET", "/downloads/macos", Access::Public),
+    ("GET", "/downloads/macos/development.zip", Access::Public),
+    ("HEAD", "/downloads/macos/development.zip", Access::Public),
+    ("GET", "/downloads/ios", Access::Public),
+    ("GET", "/downloads/ios/manual.ipa", Access::Public),
+    ("HEAD", "/downloads/ios/manual.ipa", Access::Public),
     // Signed-in session routes
     ("GET", "/models", Access::Session),
     ("GET", "/models/{model_version}", Access::Session),

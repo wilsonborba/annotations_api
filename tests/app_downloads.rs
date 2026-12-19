@@ -224,10 +224,13 @@ async fn empty_db_releases_are_unavailable() {
     for (meta, bin) in [
         ("/downloads/android", "/downloads/android/apk"),
         ("/downloads/linux-x64", "/downloads/linux-x64/tar.gz"),
+        ("/downloads/macos", "/downloads/macos/development.zip"),
+        ("/downloads/ios", "/downloads/ios/manual.ipa"),
     ] {
         let r = call(&router, "GET", meta, &[], Body::empty()).await;
         assert_eq!(r.status, StatusCode::OK);
         assert_eq!(r.json()["available"], false);
+        assert_eq!(r.json()["source"], serde_json::Value::Null);
         assert_eq!(r.json()["download_path"], bin);
         let dl = call(&router, "GET", bin, &[], Body::empty()).await;
         assert_eq!(dl.status, StatusCode::NOT_FOUND);
@@ -783,5 +786,485 @@ async fn mixed_github_history_keeps_each_platform_and_pins_active_integrity() {
             .status,
         StatusCode::NOT_FOUND
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn apple_github_prerelease_fallback_prefers_stable_and_streams_ranges() {
+    let macos_preview = b"PK\x03\x04macos-preview-zip-payload".to_vec();
+    let ios_preview = b"PK\x03\x04ios-preview-ipa-payload".to_vec();
+    let macos_stable = b"PK\x03\x04macos-stable-zip-payload".to_vec();
+    let android_stable = b"PK\x03\x04android-stable-apk".to_vec();
+    let android_pre = b"PK\x03\x04android-newer-prerelease".to_vec();
+    let macos_preview_sha = format!("{:x}", Sha256::digest(&macos_preview));
+    let ios_preview_sha = format!("{:x}", Sha256::digest(&ios_preview));
+    let macos_stable_sha = format!("{:x}", Sha256::digest(&macos_stable));
+    let android_stable_sha = format!("{:x}", Sha256::digest(&android_stable));
+    let android_pre_sha = format!("{:x}", Sha256::digest(&android_pre));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+
+    let pre_only_history = serde_json::json!([
+        {
+            "tag_name": "v2.10.0-rc.1",
+            "draft": false,
+            "prerelease": true,
+            "assets": [
+                {
+                    "name": "annotations-android.apk",
+                    "size": android_pre.len(),
+                    "digest": format!("sha256:{android_pre_sha}"),
+                    "browser_download_url": format!("{base}/android-pre.apk")
+                }
+            ]
+        },
+        {
+            "tag_name": "v2.9.2-apple-preview.1",
+            "draft": false,
+            "prerelease": true,
+            "assets": [
+                {
+                    "name": "annotations-2.9.2-macos-universal-development.zip",
+                    "size": macos_preview.len(),
+                    "digest": format!("sha256:{macos_preview_sha}"),
+                    "browser_download_url": format!("{base}/macos-preview.zip")
+                },
+                {
+                    "name": "annotations-2.9.2-ios-universal-manual.ipa",
+                    "size": ios_preview.len(),
+                    "digest": format!("sha256:{ios_preview_sha}"),
+                    "browser_download_url": format!("{base}/ios-preview.ipa")
+                }
+            ]
+        },
+        {
+            "tag_name": "v2.9.1",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {
+                    "name": "annotations-android.apk",
+                    "size": android_stable.len(),
+                    "digest": format!("sha256:{android_stable_sha}"),
+                    "browser_download_url": format!("{base}/android-stable.apk")
+                }
+            ]
+        },
+        {
+            "tag_name": "v2.9.0",
+            "draft": true,
+            "prerelease": false,
+            "assets": [
+                {
+                    "name": "annotations-2.9.0-macos-universal-development.zip",
+                    "size": 100,
+                    "digest": format!("sha256:{}", "a".repeat(64)),
+                    "browser_download_url": format!("{base}/draft-macos.zip")
+                }
+            ]
+        }
+    ]);
+    let stable_history = serde_json::json!([
+        {
+            "tag_name": "v2.11.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {
+                    "name": "annotations-2.11.0-macos-universal-development.zip",
+                    "size": macos_stable.len(),
+                    "digest": format!("sha256:{macos_stable_sha}"),
+                    "browser_download_url": format!("{base}/macos-stable.zip")
+                }
+            ]
+        },
+        {
+            "tag_name": "v2.9.2-apple-preview.1",
+            "draft": false,
+            "prerelease": true,
+            "assets": [
+                {
+                    "name": "annotations-2.9.2-macos-universal-development.zip",
+                    "size": macos_preview.len(),
+                    "digest": format!("sha256:{macos_preview_sha}"),
+                    "browser_download_url": format!("{base}/macos-preview.zip")
+                }
+            ]
+        }
+    ]);
+
+    let mac_prev_bytes = macos_preview.clone();
+    let mac_prev_head_len = macos_preview.len();
+    let ios_prev_bytes = ios_preview.clone();
+    let ios_prev_head_len = ios_preview.len();
+    let gh = Router::new()
+        .route(
+            "/pre/releases",
+            get(move || {
+                let v = pre_only_history.clone();
+                async move { axum::Json(v) }
+            }),
+        )
+        .route(
+            "/stable/releases",
+            get(move || {
+                let v = stable_history.clone();
+                async move { axum::Json(v) }
+            }),
+        )
+        .route(
+            "/macos-preview.zip",
+            get(move |headers: axum::http::HeaderMap| {
+                let bytes = mac_prev_bytes.clone();
+                async move {
+                    if headers.contains_key(header::RANGE) {
+                        (
+                            StatusCode::PARTIAL_CONTENT,
+                            [
+                                (header::CONTENT_TYPE, "application/zip".to_owned()),
+                                (header::CONTENT_RANGE, format!("bytes 0-3/{}", bytes.len())),
+                            ],
+                            bytes[..4].to_vec(),
+                        )
+                            .into_response()
+                    } else {
+                        ([(header::CONTENT_TYPE, "application/zip")], bytes).into_response()
+                    }
+                }
+            })
+            .head(move || async move {
+                (
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, "application/zip".to_owned()),
+                        (header::CONTENT_LENGTH, mac_prev_head_len.to_string()),
+                    ],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/ios-preview.ipa",
+            get(move || {
+                let bytes = ios_prev_bytes.clone();
+                async move { ([(header::CONTENT_TYPE, "application/octet-stream")], bytes) }
+            })
+            .head(move || async move {
+                (
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+                        (header::CONTENT_LENGTH, ios_prev_head_len.to_string()),
+                    ],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/untrusted-redirect.zip",
+            get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, "https://evil.example.com/payload.zip")],
+                )
+            }),
+        );
+    let task = tokio::spawn(async move {
+        axum::serve(listener, gh).await.unwrap();
+    });
+
+    // 1. Prerelease fallback serves macOS and iOS while Android keeps older stable over newer rc.
+    let mut store = Store::fixture().await;
+    store.github_release_api_url = format!("{base}/pre/releases/latest");
+    let router = presentation::router(App {
+        store: store.clone(),
+    });
+
+    let android_meta = call(&router, "GET", "/downloads/android", &[], Body::empty()).await;
+    assert_eq!(android_meta.status, StatusCode::OK);
+    assert_eq!(android_meta.json()["version"], "2.9.1");
+    assert_eq!(android_meta.json()["source"], "github");
+
+    let mac_meta = call(&router, "GET", "/downloads/macos", &[], Body::empty()).await;
+    assert_eq!(mac_meta.status, StatusCode::OK);
+    assert_eq!(mac_meta.json()["available"], true);
+    assert_eq!(mac_meta.json()["source"], "github");
+    assert_eq!(mac_meta.json()["version"], "2.9.2-apple-preview.1");
+    assert_eq!(
+        mac_meta.json()["filename"],
+        "annotations-2.9.2-macos-universal-development.zip"
+    );
+    assert_eq!(mac_meta.json()["size_bytes"], macos_preview.len());
+    assert_eq!(mac_meta.json()["sha256"], macos_preview_sha);
+    assert_eq!(
+        mac_meta.json()["download_path"],
+        "/downloads/macos/development.zip"
+    );
+
+    let ios_meta = call(&router, "GET", "/downloads/ios", &[], Body::empty()).await;
+    assert_eq!(ios_meta.status, StatusCode::OK);
+    assert_eq!(ios_meta.json()["available"], true);
+    assert_eq!(ios_meta.json()["source"], "github");
+    assert_eq!(ios_meta.json()["version"], "2.9.2-apple-preview.1");
+    assert_eq!(
+        ios_meta.json()["filename"],
+        "annotations-2.9.2-ios-universal-manual.ipa"
+    );
+    assert_eq!(ios_meta.json()["size_bytes"], ios_preview.len());
+    assert_eq!(ios_meta.json()["sha256"], ios_preview_sha);
+    assert_eq!(
+        ios_meta.json()["download_path"],
+        "/downloads/ios/manual.ipa"
+    );
+
+    // HEAD, GET, Range, ETag, Content-Disposition, Content-Length on macOS and iOS.
+    let mac_head = call(
+        &router,
+        "HEAD",
+        "/downloads/macos/development.zip",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(mac_head.status, StatusCode::OK);
+    assert!(mac_head.body.is_empty());
+    assert_eq!(
+        mac_head.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &macos_preview.len().to_string()
+    );
+    assert_eq!(
+        mac_head.headers.get(header::ETAG).unwrap(),
+        &format!("\"{macos_preview_sha}\"")
+    );
+    assert!(
+        mac_head
+            .headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("annotations-2.9.2-macos-universal-development.zip")
+    );
+
+    let mac_range = call(
+        &router,
+        "GET",
+        "/downloads/macos/development.zip",
+        &[("range", "bytes=0-3")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(mac_range.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(mac_range.body, b"PK\x03\x04");
+
+    let ios_head = call(
+        &router,
+        "HEAD",
+        "/downloads/ios/manual.ipa",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(ios_head.status, StatusCode::OK);
+    assert!(ios_head.body.is_empty());
+    assert_eq!(
+        ios_head.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &ios_preview.len().to_string()
+    );
+
+    let ios_get = call(
+        &router,
+        "GET",
+        "/downloads/ios/manual.ipa",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(ios_get.status, StatusCode::OK);
+    assert_eq!(ios_get.body, ios_preview);
+    assert_eq!(
+        ios_get.headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/octet-stream"
+    );
+
+    // 2. When a stable macOS release exists, it supersedes the prerelease.
+    let mut stable_store = Store::fixture().await;
+    stable_store.github_release_api_url = format!("{base}/stable/releases/latest");
+    let stable_router = presentation::router(App {
+        store: stable_store,
+    });
+    let stable_mac = call(
+        &stable_router,
+        "GET",
+        "/downloads/macos",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(stable_mac.status, StatusCode::OK);
+    assert_eq!(stable_mac.json()["version"], "2.11.0");
+    assert_eq!(stable_mac.json()["sha256"], macos_stable_sha);
+    assert_eq!(stable_mac.json()["source"], "github");
+
+    // 3. Admin upload/activate validation for macos and ios.
+    let boundary = "apple-boundary";
+    let mac_bad_magic = multipart_body(
+        boundary,
+        "2.11.0",
+        "annotations-2.11.0-macos-universal-development.zip",
+        b"not-a-zip",
+        &[],
+    );
+    let r = call(
+        &router,
+        "POST",
+        "/admin/downloads/macos",
+        &[
+            ADMIN,
+            (
+                "content-type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            ),
+        ],
+        Body::from(mac_bad_magic),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let ios_bad_ext = multipart_body(
+        boundary,
+        "2.11.0",
+        "annotations-2.11.0-ios-universal.zip",
+        &ios_preview,
+        &[],
+    );
+    let r = call(
+        &router,
+        "POST",
+        "/admin/downloads/ios",
+        &[
+            ADMIN,
+            (
+                "content-type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            ),
+        ],
+        Body::from(ios_bad_ext),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let mac_ok = multipart_body(
+        boundary,
+        "2.11.0",
+        "annotations-2.11.0-macos-universal-development.zip",
+        &macos_stable,
+        &[("activate", "false")],
+    );
+    let created = call(
+        &router,
+        "POST",
+        "/admin/downloads/macos",
+        &[
+            ADMIN,
+            ("x-uuid", "admin-1"),
+            (
+                "content-type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            ),
+        ],
+        Body::from(mac_ok),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let rel_id = created.json()["release"]["release_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let act = call(
+        &router,
+        "POST",
+        &format!("/admin/downloads/macos/{rel_id}/activate"),
+        &[ADMIN],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(act.status, StatusCode::OK);
+    let mac_fsm = call(&router, "GET", "/downloads/macos", &[], Body::empty()).await;
+    assert_eq!(mac_fsm.status, StatusCode::OK);
+    assert_eq!(mac_fsm.json()["source"], "fsm");
+    assert_eq!(mac_fsm.json()["version"], "2.11.0");
+
+    let ios_ok = multipart_body(
+        boundary,
+        "2.11.0",
+        "annotations-2.11.0-ios-universal-manual.ipa",
+        &ios_preview,
+        &[("activate", "true")],
+    );
+    let created_ios = call(
+        &router,
+        "POST",
+        "/admin/downloads/ios",
+        &[
+            ADMIN,
+            ("x-uuid", "admin-1"),
+            (
+                "content-type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            ),
+        ],
+        Body::from(ios_ok),
+    )
+    .await;
+    assert_eq!(created_ios.status, StatusCode::CREATED);
+    let ios_fsm = call(&router, "GET", "/downloads/ios", &[], Body::empty()).await;
+    assert_eq!(ios_fsm.status, StatusCode::OK);
+    assert_eq!(ios_fsm.json()["source"], "fsm");
+    assert_eq!(ios_fsm.json()["version"], "2.11.0");
+
+    // 4. Untrusted redirects off GitHub / githubusercontent hosts are rejected.
+    let mut redir_store = Store::fixture().await;
+    let redir_history = serde_json::json!([
+        {
+            "tag_name": "v2.9.2-apple-preview.1",
+            "draft": false,
+            "prerelease": true,
+            "assets": [
+                {
+                    "name": "annotations-2.9.2-macos-universal-development.zip",
+                    "size": macos_preview.len(),
+                    "digest": format!("sha256:{macos_preview_sha}"),
+                    "browser_download_url": format!("{base}/untrusted-redirect.zip")
+                }
+            ]
+        }
+    ]);
+    let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_base = format!("http://{}", redir_listener.local_addr().unwrap());
+    let redir_gh = Router::new().route(
+        "/releases",
+        get(move || {
+            let v = redir_history.clone();
+            async move { axum::Json(v) }
+        }),
+    );
+    let redir_task = tokio::spawn(async move {
+        axum::serve(redir_listener, redir_gh).await.unwrap();
+    });
+    redir_store.github_release_api_url = format!("{redir_base}/releases/latest");
+    let redir_router = presentation::router(App { store: redir_store });
+    let blocked = call(
+        &redir_router,
+        "GET",
+        "/downloads/macos/development.zip",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(blocked.status, StatusCode::SERVICE_UNAVAILABLE);
+    redir_task.abort();
+
     task.abort();
 }
