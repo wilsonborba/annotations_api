@@ -13,7 +13,7 @@ fn gateway_public(method: &str, path: &str) -> bool {
     let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
     matches!(
         (method, parts.as_slice()),
-        ("GET", ["health" | "ready" | "catalog"])
+        ("GET", ["health" | "ready" | "version" | "catalog"])
             | ("GET", ["public", "notes"])
             | ("GET", ["public", "notes" | "authors" | "projects", _])
             | ("GET", ["public", "authors", _, "projects"])
@@ -66,6 +66,7 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     // Public routes
     ("GET", "/health", Access::Public),
     ("GET", "/ready", Access::Public),
+    ("GET", "/version", Access::Public),
     ("GET", "/catalog", Access::Public),
     ("POST", "/waitlist", Access::Public),
     ("GET", "/links/preview", Access::Public),
