@@ -121,7 +121,7 @@ async fn create(router: &Router, identity: &str, body: &str) -> Reply {
     call(
         router,
         "POST",
-        "/me/model_downloads",
+        "/model_downloads",
         Some(identity),
         None,
         Some(body),
@@ -132,7 +132,7 @@ async fn content(router: &Router, identity: &str, id: &str, range: Option<&str>)
     call(
         router,
         "GET",
-        &format!("/me/model_downloads/{id}/content"),
+        &format!("/model_downloads/{id}/content"),
         Some(identity),
         range,
         None,
@@ -149,9 +149,9 @@ async fn anonymous_requests_need_identity() {
         .unwrap()
         .to_owned();
     for (method, uri, body) in [
-        ("POST", "/me/model_downloads".to_owned(), Some(LINUX_V1)),
-        ("GET", format!("/me/model_downloads/{id}"), None),
-        ("GET", format!("/me/model_downloads/{id}/content"), None),
+        ("POST", "/model_downloads".to_owned(), Some(LINUX_V1)),
+        ("GET", format!("/model_downloads/{id}"), None),
+        ("GET", format!("/model_downloads/{id}/content"), None),
     ] {
         let reply = call(&s.router, method, &uri, None, None, body).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{uri}");
@@ -180,7 +180,7 @@ async fn create_is_idempotent_per_account_version_and_platform() {
     let read = call(
         &s.router,
         "GET",
-        &format!("/me/model_downloads/{id}"),
+        &format!("/model_downloads/{id}"),
         Some(ALICE),
         None,
         None,
@@ -260,7 +260,7 @@ async fn another_account_cannot_read_a_download_id() {
         let meta = call(
             &s.router,
             "GET",
-            &format!("/me/model_downloads/{target}"),
+            &format!("/model_downloads/{target}"),
             Some(BOB),
             None,
             None,
@@ -384,7 +384,7 @@ async fn retired_release_stays_downloadable() {
     let meta = call(
         &s.router,
         "GET",
-        &format!("/me/model_downloads/{id}"),
+        &format!("/model_downloads/{id}"),
         Some(ALICE),
         None,
         None,
@@ -437,7 +437,7 @@ async fn withdrawn_release_is_not_listed_and_downloads_fail() {
     let old_meta = call(
         &s.router,
         "GET",
-        &format!("/me/model_downloads/{v2_id}"),
+        &format!("/model_downloads/{v2_id}"),
         Some(ALICE),
         None,
         None,

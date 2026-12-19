@@ -1,5 +1,5 @@
 //! Anonymous public discovery: published-note search and shuffled browsing
-//! (`GET /notes`), the public reader (`GET /notes/{note_id}`), public authors and
+//! (`GET /public/notes`), the public reader (`GET /public/notes/{note_id}`), public authors and
 //! their public projects.
 //!
 //! - Only notes with a published representation take part. Every note answer is
@@ -273,7 +273,7 @@ fn order(browse: &Browse, notes: Vec<(String, String)>) -> Vec<(Place, String)> 
 
 // Routes ------------------------------------------------------------------------
 
-/// Query of `GET /notes`. All values are raw query strings.
+/// Query of `GET /public/notes`. All values are raw query strings.
 #[derive(Debug, Default)]
 pub struct ListQuery {
     pub q: Option<String>,
@@ -314,7 +314,7 @@ async fn project_notes(store: &Store, project_id: &str) -> R<HashSet<String>> {
     }
 }
 
-/// `GET /notes`: published-note search and author-balanced shuffled browsing.
+/// `GET /public/notes`: published-note search and author-balanced shuffled browsing.
 ///
 /// `q` searches the published title, summary, tags and Typed text. `author_id`,
 /// `language`, `tag` and `project_id` filter. Without `browse_token` a new browse
@@ -436,7 +436,7 @@ pub async fn list(store: &Store, query: &ListQuery) -> R<Value> {
     Ok(out)
 }
 
-/// `GET /notes/{note_id}?view=original|typed&language=`: the public reader.
+/// `GET /public/notes/{note_id}?view=original|typed&language=`: the public reader.
 /// Without `view` the reader opens the default view: the main representation when
 /// it is published, else the published one. A `language` other than the published
 /// language is not found.
@@ -469,7 +469,7 @@ pub async fn note(
     publication::public_note(store, note_id, Some(view)).await
 }
 
-/// `GET /authors/{author_id}`: the minimal public identity of an author with at
+/// `GET /public/authors/{author_id}`: the minimal public identity of an author with at
 /// least one published note or public project. Never the owner account id.
 pub async fn author(store: &Store, author_id: &str) -> R<Value> {
     let row = sqlx::query(
@@ -487,7 +487,7 @@ pub async fn author(store: &Store, author_id: &str) -> R<Value> {
     }))
 }
 
-/// `GET /authors/{author_id}/projects`: the author's public projects in project
+/// `GET /public/authors/{author_id}/projects`: the author's public projects in project
 /// id order, each from `projects::public_project`, with a cursor.
 pub async fn author_projects(
     store: &Store,

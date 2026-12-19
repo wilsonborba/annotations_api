@@ -1,4 +1,4 @@
-//! Owner managed file routes under `/me/files`. The owner is the gateway identity
+//! Owner managed file routes under `/files`. The owner is the gateway identity
 //! (`x-uuid`). Business rules live in `domain::files`.
 use crate::{
     core::FILE_LIMITS,
@@ -29,10 +29,10 @@ pub(crate) fn upload_limit() -> usize {
 pub fn routes() -> Router<App> {
     let largest = upload_limit();
     Router::new()
-        .route("/me/files", post(reserve))
-        .route("/me/files/{file_id}", get(detail).delete(release))
+        .route("/files", post(reserve))
+        .route("/files/{file_id}", get(detail).delete(release))
         .route(
-            "/me/files/{file_id}/content",
+            "/files/{file_id}/content",
             get(content)
                 .put(upload)
                 .layer(DefaultBodyLimit::max(largest + 1)),

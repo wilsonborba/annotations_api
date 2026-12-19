@@ -165,7 +165,7 @@ async fn owner_file(router: &Router, who: &str, bytes: &[u8]) -> String {
         router,
         who,
         "POST",
-        "/me/files",
+        "/files",
         &[],
         json!({"filename": "leaf.png", "content_type": "image/png", "size": bytes.len(),
                "checksum": sha(bytes), "purpose": "attachment"}),
@@ -176,7 +176,7 @@ async fn owner_file(router: &Router, who: &str, bytes: &[u8]) -> String {
     let r = call(
         router,
         "PUT",
-        &format!("/me/files/{id}/content"),
+        &format!("/files/{id}/content"),
         &[("x-uuid", who), ("content-type", "image/png")],
         bytes.to_vec(),
     )
@@ -200,7 +200,7 @@ async fn normal_session_gets_403_on_every_admin_route() {
         &router,
         A,
         "POST",
-        "/me/notes",
+        "/notes",
         &[],
         json!({"client_note_id": "n1", "representations": {"original": {"document": plain()}}}),
     )
@@ -210,7 +210,7 @@ async fn normal_session_gets_403_on_every_admin_route() {
         &router,
         A,
         "POST",
-        "/me/projects",
+        "/projects",
         &[],
         json!({"name": "Cells"}),
     )
@@ -345,16 +345,16 @@ async fn admin_create_for_an_unknown_owner_fails() {
         assert_eq!(r.status, StatusCode::CREATED, "{uri}: {:?}", r.json());
         assert_eq!(r.json()["owner_id"], B, "{uri}");
     }
-    let r = owner(&router, B, "GET", "/me/notes", &[], Value::Null).await;
+    let r = owner(&router, B, "GET", "/notes", &[], Value::Null).await;
     assert_eq!(r.json()["items"].as_array().unwrap().len(), 1);
-    let r = owner(&router, B, "GET", "/me/projects", &[], Value::Null).await;
+    let r = owner(&router, B, "GET", "/projects", &[], Value::Null).await;
     assert_eq!(r.json()["items"].as_array().unwrap().len(), 1);
     // Owner routes still refuse a body that names an owner.
     let r = owner(
         &router,
         A,
         "POST",
-        "/me/projects",
+        "/projects",
         &[],
         json!({"name": "Other", "owner_id": B}),
     )
@@ -376,7 +376,7 @@ async fn admin_delete_keeps_shared_files_that_other_references_need() {
         &router,
         A,
         "POST",
-        "/me/notes",
+        "/notes",
         &[],
         json!({"client_note_id": "n1", "main_representation": "original",
                "representations": {"original": {"document": with_image(&a)},
@@ -454,26 +454,10 @@ async fn admin_delete_keeps_shared_files_that_other_references_need() {
     assert_eq!(r.status, StatusCode::NOT_FOUND, "no longer public");
     // The note released only its own references; both files and the blob stay.
     assert_eq!(fsm(&store), (2, 1));
-    let r = owner(
-        &router,
-        A,
-        "GET",
-        &format!("/me/files/{a}"),
-        &[],
-        Value::Null,
-    )
-    .await;
+    let r = owner(&router, A, "GET", &format!("/files/{a}"), &[], Value::Null).await;
     assert_eq!(r.json()["status"], "ready");
     // The sync feed of A tells other devices about the delete.
-    let r = owner(
-        &router,
-        A,
-        "GET",
-        "/me/notes?sync_cursor=0",
-        &[],
-        Value::Null,
-    )
-    .await;
+    let r = owner(&router, A, "GET", "/notes?sync_cursor=0", &[], Value::Null).await;
     let changes = r.json()["changes"].as_array().unwrap().clone();
     assert_eq!(changes.last().unwrap()["change"], "delete");
     // Admin file delete releases A's logical reference; B still needs the blob.
@@ -492,7 +476,7 @@ async fn admin_delete_keeps_shared_files_that_other_references_need() {
         &router,
         B,
         "GET",
-        &format!("/me/files/{b}/content"),
+        &format!("/files/{b}/content"),
         &[],
         Value::Null,
     )
@@ -554,7 +538,7 @@ async fn admin_note_routes_use_the_owner_pipeline() {
         &router,
         A,
         "GET",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         &[],
         Value::Null,
     )
@@ -564,7 +548,7 @@ async fn admin_note_routes_use_the_owner_pipeline() {
         &router,
         B,
         "GET",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         &[],
         Value::Null,
     )
@@ -599,7 +583,7 @@ async fn admin_note_routes_use_the_owner_pipeline() {
         &router,
         A,
         "PUT",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         &[("if-match", "1")],
         bad.clone(),
     )
@@ -672,7 +656,7 @@ async fn admin_note_routes_use_the_owner_pipeline() {
         &router,
         A,
         "GET",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         &[],
         Value::Null,
     )
@@ -698,14 +682,21 @@ async fn admin_note_routes_use_the_owner_pipeline() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.json());
-    let r = call(&router, "GET", &format!("/notes/{note}"), &[], vec![]).await;
+    let r = call(
+        &router,
+        "GET",
+        &format!("/public/notes/{note}"),
+        &[],
+        vec![],
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK, "public after admin publish");
     // List across owners, by owner and by status.
     let r = owner(
         &router,
         B,
         "POST",
-        "/me/notes",
+        "/notes",
         &[],
         json!({"client_note_id": "b1", "representations": {"original": {"document": plain()}}}),
     )
@@ -781,7 +772,14 @@ async fn admin_note_routes_use_the_owner_pipeline() {
     )
     .await;
     assert_eq!(r.status, StatusCode::NO_CONTENT);
-    let r = call(&router, "GET", &format!("/notes/{note}"), &[], vec![]).await;
+    let r = call(
+        &router,
+        "GET",
+        &format!("/public/notes/{note}"),
+        &[],
+        vec![],
+    )
+    .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     // Delete keeps the owner rules: the Reports cascade is still refused.
     let r = admin(
@@ -839,7 +837,7 @@ async fn admin_project_routes_use_the_owner_rules() {
     .await;
     assert_eq!(r.status, StatusCode::CREATED);
     // A member note of A.
-    let r = owner(&router, A, "POST", "/me/notes", &[], json!({"client_note_id": "n1", "representations": {"original": {"document": plain()}}, "project_ids": [project]})).await;
+    let r = owner(&router, A, "POST", "/notes", &[], json!({"client_note_id": "n1", "representations": {"original": {"document": plain()}}, "project_ids": [project]})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.json());
     // List across owners and by owner.
     let r = admin(&router, "GET", "/admin/projects", &[], Value::Null).await;
@@ -913,7 +911,7 @@ async fn admin_project_routes_use_the_owner_rules() {
         &router,
         A,
         "GET",
-        &format!("/me/projects/{project}"),
+        &format!("/projects/{project}"),
         &[],
         Value::Null,
     )
@@ -1034,21 +1032,13 @@ async fn admin_file_routes_use_the_owner_pipeline() {
         &router,
         A,
         "GET",
-        &format!("/me/files/{id}/content"),
+        &format!("/files/{id}/content"),
         &[],
         Value::Null,
     )
     .await;
     assert_eq!(r.bytes, bytes);
-    let r = owner(
-        &router,
-        B,
-        "GET",
-        &format!("/me/files/{id}"),
-        &[],
-        Value::Null,
-    )
-    .await;
+    let r = owner(&router, B, "GET", &format!("/files/{id}"), &[], Value::Null).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     // A reserved file has no bytes yet.
     let r = admin(&router, "POST", "/admin/files", &[], json!({"owner_id": B, "filename": "b.png", "content_type": "image/png", "size": 5, "checksum": sha(b"12345"), "purpose": "attachment"})).await;

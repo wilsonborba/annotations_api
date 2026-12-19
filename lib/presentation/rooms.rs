@@ -10,7 +10,7 @@ use axum::{
 use serde_json::Value;
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/me/instant/{code}/manager", get(manager))
+        .route("/instant/{code}/manager", get(manager))
         .route("/instant/{code}", get(read).put(create).patch(patch_room))
         .route("/instant/{code}/items", post(add))
         .route(

@@ -1,4 +1,4 @@
-//! Owner projects (`/me/projects`), memberships, optional tags and the public
+//! Owner projects (`/projects`), memberships, optional tags and the public
 //! project projection. SQLite stands in for PostgreSQL and the in-memory document
 //! store for CouchDB.
 use annotations_api::{
@@ -95,15 +95,7 @@ async fn count(store: &Store, sql: &str) -> i64 {
 }
 
 async fn project(router: &Router, owner: &str, body: Value) -> Reply {
-    call(
-        router,
-        "POST",
-        "/me/projects",
-        Some(owner),
-        None,
-        Some(body),
-    )
-    .await
+    call(router, "POST", "/projects", Some(owner), None, Some(body)).await
 }
 async fn project_id(router: &Router, owner: &str, name: &str) -> String {
     let r = project(router, owner, json!({"name": name})).await;
@@ -124,7 +116,7 @@ async fn note(router: &Router, owner: &str, client: &str, metadata: Value) -> (S
     if !metadata.is_null() {
         body["metadata"] = metadata;
     }
-    let r = call(router, "POST", "/me/notes", Some(owner), None, Some(body)).await;
+    let r = call(router, "POST", "/notes", Some(owner), None, Some(body)).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     (
         r.body["note_id"].as_str().unwrap().to_string(),
@@ -139,7 +131,7 @@ async fn publish(router: &Router, owner: &str, note_id: &str, revision_id: &str)
     let r = call(
         router,
         "PUT",
-        &format!("/me/notes/{note_id}/publication"),
+        &format!("/notes/{note_id}/publication"),
         Some(owner),
         Some("0"),
         Some(json!({"language": "en", "representations": {"original": revision_id}})),
@@ -152,7 +144,7 @@ async fn member(router: &Router, owner: &str, method: &str, project: &str, note:
     call(
         router,
         method,
-        &format!("/me/projects/{project}/notes/{note}"),
+        &format!("/projects/{project}/notes/{note}"),
         Some(owner),
         None,
         None,
@@ -190,7 +182,7 @@ async fn projects_are_private_by_default_and_names_are_unique_per_owner() {
 
     // Rename onto another project's name is refused; a case-only rename works.
     let math = project_id(&router, A, "Math").await;
-    let uri = format!("/me/projects/{math}");
+    let uri = format!("/projects/{math}");
     let r = call(
         &router,
         "PATCH",
@@ -245,7 +237,7 @@ async fn projects_are_private_by_default_and_names_are_unique_per_owner() {
     let r = call(
         &router,
         "POST",
-        "/me/projects",
+        "/projects",
         None,
         None,
         Some(json!({"name": "X"})),
@@ -260,7 +252,7 @@ async fn projects_are_private_by_default_and_names_are_unique_per_owner() {
 async fn every_project_route_checks_ownership_and_revisions() {
     let (store, router) = setup().await;
     let p = project_id(&router, A, "Biology").await;
-    let uri = format!("/me/projects/{p}");
+    let uri = format!("/projects/{p}");
     let (note_a, _) = note(&router, A, "a1", Value::Null).await;
     let (note_b, _) = note(&router, B, "b1", Value::Null).await;
 
@@ -307,7 +299,7 @@ async fn every_project_route_checks_ownership_and_revisions() {
         member(&router, B, "DELETE", &p, &note_a).await.status,
         StatusCode::NOT_FOUND
     );
-    let list_b = call(&router, "GET", "/me/projects", Some(B), None, None).await;
+    let list_b = call(&router, "GET", "/projects", Some(B), None, None).await;
     assert_eq!(list_b.body["items"], json!([]));
     assert_eq!(count(&store, "SELECT COUNT(*) FROM project_notes").await, 0);
 
@@ -392,7 +384,7 @@ async fn memberships_are_idempotent_and_never_delete_notes() {
     let r = call(
         &router,
         "PUT",
-        &format!("/me/projects/{p1}/notes/{n1}"),
+        &format!("/projects/{p1}/notes/{n1}"),
         Some(A),
         None,
         Some(json!({})),
@@ -402,7 +394,7 @@ async fn memberships_are_idempotent_and_never_delete_notes() {
     let r = call(
         &router,
         "PUT",
-        &format!("/me/projects/{p1}/notes/{n1}"),
+        &format!("/projects/{p1}/notes/{n1}"),
         Some(A),
         None,
         Some(json!({"owner_id": A})),
@@ -415,22 +407,14 @@ async fn memberships_are_idempotent_and_never_delete_notes() {
     // One note in many projects, one project with many notes.
     member(&router, A, "PUT", &p2, &n1).await;
     member(&router, A, "PUT", &p1, &n2).await;
-    let detail = call(
-        &router,
-        "GET",
-        &format!("/me/notes/{n1}"),
-        Some(A),
-        None,
-        None,
-    )
-    .await;
+    let detail = call(&router, "GET", &format!("/notes/{n1}"), Some(A), None, None).await;
     let mut ids = vec![p1.clone(), p2.clone()];
     ids.sort();
     assert_eq!(detail.body["project_ids"], json!(ids));
     let p1_detail = call(
         &router,
         "GET",
-        &format!("/me/projects/{p1}"),
+        &format!("/projects/{p1}"),
         Some(A),
         None,
         None,
@@ -440,7 +424,7 @@ async fn memberships_are_idempotent_and_never_delete_notes() {
     let listed = call(
         &router,
         "GET",
-        &format!("/me/notes?project_id={p1}"),
+        &format!("/notes?project_id={p1}"),
         Some(A),
         None,
         None,
@@ -453,15 +437,7 @@ async fn memberships_are_idempotent_and_never_delete_notes() {
         let r = member(&router, A, "DELETE", &p1, &n2).await;
         assert_eq!(r.status, StatusCode::NO_CONTENT);
     }
-    let r = call(
-        &router,
-        "GET",
-        &format!("/me/notes/{n2}"),
-        Some(A),
-        None,
-        None,
-    )
-    .await;
+    let r = call(&router, "GET", &format!("/notes/{n2}"), Some(A), None, None).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["project_ids"], json!([]));
 
@@ -470,7 +446,7 @@ async fn memberships_are_idempotent_and_never_delete_notes() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/projects/{p1}"),
+        &format!("/projects/{p1}"),
         Some(A),
         Some("1"),
         None,
@@ -479,22 +455,14 @@ async fn memberships_are_idempotent_and_never_delete_notes() {
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM notes").await, 2);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM projects").await, 1);
-    let detail = call(
-        &router,
-        "GET",
-        &format!("/me/notes/{n1}"),
-        Some(A),
-        None,
-        None,
-    )
-    .await;
+    let detail = call(&router, "GET", &format!("/notes/{n1}"), Some(A), None, None).await;
     assert_eq!(detail.body["project_ids"], json!([p2]));
     assert_eq!(count(&store, feed).await, before + 1);
     assert_eq!(
         call(
             &router,
             "GET",
-            &format!("/me/projects/{p1}"),
+            &format!("/projects/{p1}"),
             Some(A),
             None,
             None
@@ -509,7 +477,7 @@ async fn memberships_are_idempotent_and_never_delete_notes() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{n1}"),
+        &format!("/notes/{n1}"),
         Some(A),
         Some(&revision),
         None,
@@ -520,7 +488,7 @@ async fn memberships_are_idempotent_and_never_delete_notes() {
     let r = call(
         &router,
         "GET",
-        &format!("/me/projects/{p2}"),
+        &format!("/projects/{p2}"),
         Some(A),
         None,
         None,
@@ -536,14 +504,14 @@ async fn project_list_pages_newest_change_first() {
         project_id(&router, A, name).await;
     }
     project_id(&router, B, "Hidden").await;
-    let first = call(&router, "GET", "/me/projects?limit=2", Some(A), None, None).await;
+    let first = call(&router, "GET", "/projects?limit=2", Some(A), None, None).await;
     assert_eq!(first.status, StatusCode::OK);
     assert_eq!(first.body["items"].as_array().unwrap().len(), 2);
     let cursor = first.body["next_cursor"].as_str().unwrap().to_string();
     let second = call(
         &router,
         "GET",
-        &format!("/me/projects?limit=2&cursor={cursor}"),
+        &format!("/projects?limit=2&cursor={cursor}"),
         Some(A),
         None,
         None,
@@ -560,9 +528,9 @@ async fn project_list_pages_newest_change_first() {
         .collect();
     names.sort();
     assert_eq!(names, vec!["One", "Three", "Two"]);
-    let bad = call(&router, "GET", "/me/projects?cursor=x", Some(A), None, None).await;
+    let bad = call(&router, "GET", "/projects?cursor=x", Some(A), None, None).await;
     assert_eq!(bad.body["code"], "invalid_cursor");
-    let bad = call(&router, "GET", "/me/projects?limit=0", Some(A), None, None).await;
+    let bad = call(&router, "GET", "/projects?limit=0", Some(A), None, None).await;
     assert_eq!(bad.body["code"], "invalid_limit");
 }
 
@@ -579,7 +547,7 @@ async fn public_project_counts_only_public_notes_and_public_notes_hide_private_p
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{withdrawn}/publication"),
+        &format!("/notes/{withdrawn}/publication"),
         Some(A),
         Some("1"),
         None,
@@ -610,7 +578,7 @@ async fn public_project_counts_only_public_notes_and_public_notes_hide_private_p
     let r = call(
         &router,
         "PATCH",
-        &format!("/me/projects/{open}"),
+        &format!("/projects/{open}"),
         Some(A),
         Some("1"),
         Some(json!({"visibility": "public"})),
@@ -684,7 +652,7 @@ async fn public_project_counts_only_public_notes_and_public_notes_hide_private_p
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{public_note}/publication"),
+        &format!("/notes/{public_note}/publication"),
         Some(A),
         Some("1"),
         None,
@@ -705,7 +673,7 @@ async fn tags_are_optional_manual_and_never_automatic() {
     let detail = call(
         &router,
         "GET",
-        &format!("/me/notes/{plain}"),
+        &format!("/notes/{plain}"),
         Some(A),
         None,
         None,
@@ -717,7 +685,7 @@ async fn tags_are_optional_manual_and_never_automatic() {
         .await
         .unwrap();
     assert_eq!(public["title"], "Mitosis summary");
-    let found = call(&router, "GET", "/me/notes?q=mitosis", Some(A), None, None).await;
+    let found = call(&router, "GET", "/notes?q=mitosis", Some(A), None, None).await;
     assert_eq!(found.body["items"][0]["note_id"], plain);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM tags").await, 0);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM note_tags").await, 0);
@@ -726,7 +694,7 @@ async fn tags_are_optional_manual_and_never_automatic() {
     let r = call(
         &router,
         "PATCH",
-        &format!("/me/notes/{plain}"),
+        &format!("/notes/{plain}"),
         Some(A),
         Some("1"),
         Some(json!({"metadata": {"tags": [" Biology ", "exam", "EXAM"]}})),
@@ -736,21 +704,21 @@ async fn tags_are_optional_manual_and_never_automatic() {
     let detail = call(
         &router,
         "GET",
-        &format!("/me/notes/{plain}"),
+        &format!("/notes/{plain}"),
         Some(A),
         None,
         None,
     )
     .await;
     assert_eq!(detail.body["tags"], json!(["Biology", "exam"]));
-    let tagged = call(&router, "GET", "/me/notes?tag=EXAM", Some(A), None, None).await;
+    let tagged = call(&router, "GET", "/notes?tag=EXAM", Some(A), None, None).await;
     assert_eq!(tagged.body["items"].as_array().unwrap().len(), 1);
 
     // An empty list removes every tag; nothing is added in its place.
     let r = call(
         &router,
         "PATCH",
-        &format!("/me/notes/{plain}"),
+        &format!("/notes/{plain}"),
         Some(A),
         Some("2"),
         Some(json!({"metadata": {"tags": []}})),
@@ -760,7 +728,7 @@ async fn tags_are_optional_manual_and_never_automatic() {
     let detail = call(
         &router,
         "GET",
-        &format!("/me/notes/{plain}"),
+        &format!("/notes/{plain}"),
         Some(A),
         None,
         None,

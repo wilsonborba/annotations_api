@@ -1,4 +1,4 @@
-//! Owner managed files (`/me/files`) and published media (`/media/{file_id}`).
+//! Owner managed files (`/files`) and published media (`/media/{file_id}`).
 //!
 //! - A file row is one authorized logical reference of one owner. Its bytes live
 //!   in FSM as one media item; FSM keeps one blob per SHA-256 and counts the items
@@ -204,7 +204,7 @@ fn unavailable() -> NoteError {
 
 // Reservation -------------------------------------------------------------------
 
-/// A validated `POST /me/files` body.
+/// A validated `POST /files` body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reservation {
     pub filename: String,
@@ -399,7 +399,7 @@ pub async fn owner_of(store: &Store, file_id: &str) -> R<Option<String>> {
 
 // Routes ------------------------------------------------------------------------
 
-/// `POST /me/files`: reserve a file for `owner`. Nothing reaches FSM yet.
+/// `POST /files`: reserve a file for `owner`. Nothing reaches FSM yet.
 pub async fn reserve(store: &Store, owner: &str, input: &Reservation) -> R<Stored> {
     let now = core::now();
     let file_id = core::id();
@@ -424,7 +424,7 @@ pub async fn reserve(store: &Store, owner: &str, input: &Reservation) -> R<Store
     load(store, owner, &file_id).await
 }
 
-/// `GET /me/files/{file_id}`: the metadata of an own file.
+/// `GET /files/{file_id}`: the metadata of an own file.
 pub async fn get(store: &Store, owner: &str, file_id: &str) -> R<Stored> {
     load(store, owner, file_id).await
 }
@@ -572,7 +572,7 @@ pub(crate) fn media_type(value: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// `PUT /me/files/{file_id}/content`: upload the bytes of a reserved file.
+/// `PUT /files/{file_id}/content`: upload the bytes of a reserved file.
 ///
 /// The bytes go to a temporary file while their size, SHA-256 and real type are
 /// checked; only verified bytes reach FSM, and only then is the file `ready`. A
@@ -738,7 +738,7 @@ impl Download {
     }
 }
 
-/// `GET /me/files/{file_id}/content`: an own `ready` file.
+/// `GET /files/{file_id}/content`: an own `ready` file.
 pub async fn download(store: &Store, owner: &str, file_id: &str) -> R<Download> {
     let file = load(store, owner, file_id).await?;
     if file.status != "ready" || file.fsm_reference.is_none() {
@@ -750,7 +750,7 @@ pub async fn download(store: &Store, owner: &str, file_id: &str) -> R<Download> 
     Ok(Download { file })
 }
 
-/// `DELETE /me/files/{file_id}`: release the owner's logical file reference.
+/// `DELETE /files/{file_id}`: release the owner's logical file reference.
 ///
 /// Refused with 409 while a note revision (working or published), a pending
 /// save, a transcription or a content job references the file, and while an

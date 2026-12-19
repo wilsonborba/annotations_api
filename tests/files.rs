@@ -1,4 +1,4 @@
-//! Owner managed files (`/me/files`) and published media (`/media/{file_id}`).
+//! Owner managed files (`/files`) and published media (`/media/{file_id}`).
 //! SQLite stands in for PostgreSQL, the in-memory document store for CouchDB and
 //! the FSM double for FSM: it keeps one blob per SHA-256 and counts its items.
 use annotations_api::{
@@ -118,7 +118,7 @@ async fn reserve(
     call(
         router,
         "POST",
-        "/me/files",
+        "/files",
         Some(owner),
         &[("content-type", "application/json")],
         json!({"filename": filename, "content_type": content_type, "size": bytes.len(),
@@ -139,7 +139,7 @@ async fn put(
     call(
         router,
         "PUT",
-        &format!("/me/files/{file_id}/content"),
+        &format!("/files/{file_id}/content"),
         Some(owner),
         &[("content-type", content_type)],
         bytes,
@@ -201,7 +201,7 @@ async fn note_with(router: &Router, owner: &str, client: &str, file_id: &str) ->
     let r = call(
         router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(owner),
         &[("content-type", "application/json")],
         json!({"client_note_id": client, "main_representation": "original",
@@ -232,7 +232,7 @@ async fn publish_original(
     call(
         router,
         "PUT",
-        &format!("/me/notes/{note_id}/publication"),
+        &format!("/notes/{note_id}/publication"),
         Some(owner),
         &[("content-type", "application/json"), ("if-match", if_match)],
         json!({"language": "en", "representations": {"original": revision}})
@@ -281,7 +281,7 @@ async fn size_checksum_or_type_mismatch_never_becomes_ready() {
     let content = call(
         &router,
         "GET",
-        &format!("/me/files/{id}/content"),
+        &format!("/files/{id}/content"),
         Some(A),
         &[],
         vec![],
@@ -307,7 +307,7 @@ async fn size_checksum_or_type_mismatch_never_becomes_ready() {
     let content = call(
         &router,
         "GET",
-        &format!("/me/files/{id}/content"),
+        &format!("/files/{id}/content"),
         Some(A),
         &[],
         vec![],
@@ -411,7 +411,7 @@ async fn reserve_checks_fields_purpose_limits_and_identity() {
             call(
                 &router,
                 "POST",
-                "/me/files",
+                "/files",
                 owner,
                 &[],
                 body.to_string().into_bytes(),
@@ -545,7 +545,7 @@ async fn any_file_type_uploads_as_file_card_and_unverified_gets_no_preview() {
         let create = call(
             &router,
             "POST",
-            "/me/notes",
+            "/notes",
             Some(A),
             &[("content-type", "application/json")],
             json!({
@@ -565,7 +565,7 @@ async fn any_file_type_uploads_as_file_card_and_unverified_gets_no_preview() {
         let dl = call(
             &router,
             "GET",
-            &format!("/me/files/{id}/content"),
+            &format!("/files/{id}/content"),
             Some(A),
             &[],
             vec![],
@@ -607,7 +607,7 @@ async fn any_file_type_uploads_as_file_card_and_unverified_gets_no_preview() {
     let dl = call(
         &router,
         "GET",
-        &format!("/me/files/{fake_id}/content"),
+        &format!("/files/{fake_id}/content"),
         Some(A),
         &[],
         vec![],
@@ -666,9 +666,9 @@ async fn two_owners_same_bytes_share_one_blob_without_cross_access() {
     assert_ne!(refs[0], refs[1], "each file is its own logical reference");
     // The same checksum never opens the other owner's file.
     for (method, uri) in [
-        ("GET", format!("/me/files/{a}")),
-        ("GET", format!("/me/files/{a}/content")),
-        ("DELETE", format!("/me/files/{a}")),
+        ("GET", format!("/files/{a}")),
+        ("GET", format!("/files/{a}/content")),
+        ("DELETE", format!("/files/{a}")),
     ] {
         let r = call(&router, method, &uri, Some(B), &[], vec![]).await;
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{method} {uri}");
@@ -679,7 +679,7 @@ async fn two_owners_same_bytes_share_one_blob_without_cross_access() {
     let r = call(
         &router,
         "POST",
-        "/me/notes",
+        "/notes",
         Some(B),
         &[],
         json!({"client_note_id": "x", "representations": {"original": {"document": with_image(&a)}}})
@@ -692,7 +692,7 @@ async fn two_owners_same_bytes_share_one_blob_without_cross_access() {
     let r = call(
         &router,
         "GET",
-        &format!("/me/files/{b}/content"),
+        &format!("/files/{b}/content"),
         Some(B),
         &[],
         vec![],
@@ -713,7 +713,7 @@ async fn delete_with_live_reference_conflicts_and_last_release_cleans_fsm() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/files/{a}"),
+        &format!("/files/{a}"),
         Some(A),
         &[],
         vec![],
@@ -726,7 +726,7 @@ async fn delete_with_live_reference_conflicts_and_last_release_cleans_fsm() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         Some(A),
         &[("if-match", "1")],
         vec![],
@@ -737,7 +737,7 @@ async fn delete_with_live_reference_conflicts_and_last_release_cleans_fsm() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/files/{a}"),
+        &format!("/files/{a}"),
         Some(A),
         &[],
         vec![],
@@ -749,28 +749,20 @@ async fn delete_with_live_reference_conflicts_and_last_release_cleans_fsm() {
     let r = call(
         &router,
         "GET",
-        &format!("/me/files/{b}/content"),
+        &format!("/files/{b}/content"),
         Some(B),
         &[],
         vec![],
     )
     .await;
     assert_eq!(r.bytes, bytes);
-    let r = call(
-        &router,
-        "GET",
-        &format!("/me/files/{a}"),
-        Some(A),
-        &[],
-        vec![],
-    )
-    .await;
+    let r = call(&router, "GET", &format!("/files/{a}"), Some(A), &[], vec![]).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     // The last reference goes: FSM has no item and no blob.
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/files/{b}"),
+        &format!("/files/{b}"),
         Some(B),
         &[],
         vec![],
@@ -790,7 +782,7 @@ async fn delete_with_live_reference_conflicts_and_last_release_cleans_fsm() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/files/{id}"),
+        &format!("/files/{id}"),
         Some(A),
         &[],
         vec![],
@@ -810,7 +802,7 @@ async fn publication_and_pending_save_protect_the_file() {
     let r = call(
         &router,
         "PUT",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         Some(A),
         &[("if-match", "1")],
         json!({"representation": "original", "document": plain()})
@@ -822,7 +814,7 @@ async fn publication_and_pending_save_protect_the_file() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/files/{a}"),
+        &format!("/files/{a}"),
         Some(A),
         &[],
         vec![],
@@ -853,7 +845,7 @@ async fn publication_and_pending_save_protect_the_file() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/files/{c}"),
+        &format!("/files/{c}"),
         Some(A),
         &[],
         vec![],
@@ -866,7 +858,7 @@ async fn publication_and_pending_save_protect_the_file() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/files/{c}"),
+        &format!("/files/{c}"),
         Some(A),
         &[],
         vec![],
@@ -975,7 +967,7 @@ async fn stopped_upload_is_reset_and_its_fsm_item_removed() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/files/{id}"),
+        &format!("/files/{id}"),
         Some(A),
         &[],
         vec![],
@@ -1103,7 +1095,7 @@ async fn public_media_needs_a_published_reference() {
     let r = call(
         &router,
         "PUT",
-        &format!("/me/notes/{note}"),
+        &format!("/notes/{note}"),
         Some(A),
         &[("if-match", "1")],
         json!({"representation": "original", "document": with_image(&private)})
@@ -1136,7 +1128,7 @@ async fn public_media_needs_a_published_reference() {
     let r = call(
         &router,
         "DELETE",
-        &format!("/me/notes/{note}/publication"),
+        &format!("/notes/{note}/publication"),
         Some(A),
         &[("if-match", "1")],
         vec![],
@@ -1174,7 +1166,7 @@ async fn range_download_works() {
     .await;
     let id = r.json()["file_id"].as_str().unwrap().to_string();
     put(&router, A, &id, "application/pdf", bytes.clone()).await;
-    let uri = format!("/me/files/{id}/content");
+    let uri = format!("/files/{id}/content");
     let get = |range: Option<&'static str>| {
         let router = router.clone();
         let uri = uri.clone();
@@ -1309,7 +1301,7 @@ async fn selected_csv_content_job_preserves_utf8_filename_and_owner_boundary() {
     let uploaded = call(
         &router,
         "PUT",
-        &format!("/me/files/{id}/content"),
+        &format!("/files/{id}/content"),
         Some(A),
         &[("content-type", "text/csv")],
         csv.to_vec(),
@@ -1319,7 +1311,7 @@ async fn selected_csv_content_job_preserves_utf8_filename_and_owner_boundary() {
     let mine = call(
         &router,
         "GET",
-        &format!("/me/files/{id}/content"),
+        &format!("/files/{id}/content"),
         Some(A),
         &[],
         vec![],
@@ -1330,7 +1322,7 @@ async fn selected_csv_content_job_preserves_utf8_filename_and_owner_boundary() {
     let other = call(
         &router,
         "GET",
-        &format!("/me/files/{id}/content"),
+        &format!("/files/{id}/content"),
         Some(B),
         &[],
         vec![],
@@ -1404,7 +1396,7 @@ async fn abandoned_temporary_job_copy_expires_without_deleting_originals_or_live
         call(
             &router,
             "GET",
-            &format!("/me/files/{temp_id}"),
+            &format!("/files/{temp_id}"),
             Some(A),
             &[],
             vec![]
@@ -1418,7 +1410,7 @@ async fn abandoned_temporary_job_copy_expires_without_deleting_originals_or_live
             call(
                 &router,
                 "GET",
-                &format!("/me/files/{id}"),
+                &format!("/files/{id}"),
                 Some(A),
                 &[],
                 vec![]
