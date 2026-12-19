@@ -1,5 +1,6 @@
-//! Relational and CouchDB storage for application release binaries (Android APK and
-//! Linux x64 archive). Release pointers live here rather than in process `.env` files.
+//! Relational and CouchDB storage for application release binaries (Android APK,
+//! Linux x64 archive, macOS universal zip, and iOS universal ipa). Release pointers
+//! live here rather than in process `.env` files.
 use crate::{
     core::{Error, Result, now},
     dal::Store,
@@ -11,17 +12,23 @@ use sqlx::Row;
 pub const APP_RELEASE_SCHEMA: &str = "app_release";
 pub const APP_RELEASE_ALBUM: &str = "app-releases";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReleasePlatform {
     Android,
     LinuxX64,
+    Macos,
+    Ios,
 }
 
 impl ReleasePlatform {
+    pub const ALL: [Self; 4] = [Self::Android, Self::LinuxX64, Self::Macos, Self::Ios];
+
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "android" => Some(Self::Android),
             "linux-x64" => Some(Self::LinuxX64),
+            "macos" => Some(Self::Macos),
+            "ios" => Some(Self::Ios),
             _ => None,
         }
     }
@@ -30,6 +37,8 @@ impl ReleasePlatform {
         match self {
             Self::Android => "android",
             Self::LinuxX64 => "linux-x64",
+            Self::Macos => "macos",
+            Self::Ios => "ios",
         }
     }
 
@@ -37,6 +46,17 @@ impl ReleasePlatform {
         match self {
             Self::Android => ".apk",
             Self::LinuxX64 => ".tar.gz",
+            Self::Macos => ".zip",
+            Self::Ios => ".ipa",
+        }
+    }
+
+    pub fn default_filename(self) -> &'static str {
+        match self {
+            Self::Android => "annotations-android.apk",
+            Self::LinuxX64 => "annotations-linux-x64.tar.gz",
+            Self::Macos => "annotations-macos-universal-development.zip",
+            Self::Ios => "annotations-ios-universal-manual.ipa",
         }
     }
 
@@ -44,6 +64,8 @@ impl ReleasePlatform {
         match self {
             Self::Android => "application/vnd.android.package-archive",
             Self::LinuxX64 => "application/gzip",
+            Self::Macos => "application/zip",
+            Self::Ios => "application/octet-stream",
         }
     }
 
@@ -51,7 +73,32 @@ impl ReleasePlatform {
         match self {
             Self::Android => "/downloads/android/apk",
             Self::LinuxX64 => "/downloads/linux-x64/tar.gz",
+            Self::Macos => "/downloads/macos/development.zip",
+            Self::Ios => "/downloads/ios/manual.ipa",
         }
+    }
+
+    pub fn matches_github_asset(self, name: &str) -> bool {
+        match self {
+            Self::Android => name == "annotations-android.apk",
+            Self::LinuxX64 => name == "annotations-linux-x64.tar.gz",
+            Self::Macos => {
+                name.starts_with("annotations-")
+                    && name.ends_with("-macos-universal-development.zip")
+                    && name.len() > "annotations--macos-universal-development.zip".len()
+            }
+            Self::Ios => {
+                name.starts_with("annotations-")
+                    && name.ends_with("-ios-universal-manual.ipa")
+                    && name.len() > "annotations--ios-universal-manual.ipa".len()
+            }
+        }
+    }
+
+    pub fn from_github_asset(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|platform| platform.matches_github_asset(name))
     }
 }
 

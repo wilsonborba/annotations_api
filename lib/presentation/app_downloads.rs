@@ -33,6 +33,7 @@ struct Availability {
     size_bytes: Option<u64>,
     sha256: Option<String>,
     download_path: &'static str,
+    source: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -104,12 +105,25 @@ pub fn routes() -> Router<App> {
             "/downloads/linux-x64/tar.gz",
             get(linux_download).head(linux_download),
         )
+        .route("/downloads/macos", get(macos_metadata))
+        .route(
+            "/downloads/macos/development.zip",
+            get(macos_download).head(macos_download),
+        )
+        .route("/downloads/ios", get(ios_metadata))
+        .route(
+            "/downloads/ios/manual.ipa",
+            get(ios_download).head(ios_download),
+        )
         .merge(admin)
 }
 
 fn parse_platform(raw: &str) -> Result<ReleasePlatform, NoteError> {
     ReleasePlatform::parse(raw).ok_or_else(|| {
-        NoteError::invalid("invalid_platform", "Platform must be android or linux-x64")
+        NoteError::invalid(
+            "invalid_platform",
+            "Platform must be android, linux-x64, macos, or ios",
+        )
     })
 }
 
@@ -121,8 +135,18 @@ async fn linux_metadata(State(app): State<App>) -> Result<Response, NoteError> {
     metadata(&app, ReleasePlatform::LinuxX64).await
 }
 
+async fn macos_metadata(State(app): State<App>) -> Result<Response, NoteError> {
+    metadata(&app, ReleasePlatform::Macos).await
+}
+
+async fn ios_metadata(State(app): State<App>) -> Result<Response, NoteError> {
+    metadata(&app, ReleasePlatform::Ios).await
+}
+
 #[derive(Clone, Debug)]
 struct GithubAssetMeta {
+    platform: ReleasePlatform,
+    prerelease: bool,
     version: String,
     filename: String,
     size_bytes: u64,
@@ -153,12 +177,39 @@ type GithubReleaseCache = std::collections::HashMap<String, (Instant, Vec<Github
 
 static GITHUB_CACHE: OnceLock<Mutex<GithubReleaseCache>> = OnceLock::new();
 
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+fn is_trusted_github_asset_url(url: &reqwest::Url, allow_loopback: bool) -> bool {
+    if allow_loopback && url.scheme() == "http" && url.host_str().is_some_and(is_loopback_host) {
+        return true;
+    }
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host == "github.com" || host.ends_with(".githubusercontent.com"))
+}
+
+fn trusted_redirect_policy(allow_loopback: bool) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 6 {
+            return attempt.error("too many redirects");
+        }
+        if is_trusted_github_asset_url(attempt.url(), allow_loopback) {
+            attempt.follow()
+        } else {
+            attempt.error("untrusted redirect target")
+        }
+    })
+}
+
 fn github_client() -> Result<reqwest::Client, NoteError> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::limited(6))
-        .user_agent("annotations-api/2.2")
+        .user_agent("annotations-api/2.10")
         .build()
         .map_err(|_| NoteError::from(crate::core::Error::unavailable()))
 }
@@ -201,17 +252,14 @@ async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError>
         serde_json::json!([payload])
     })
     .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?;
-    let mut out = Vec::new();
+    let mut out: Vec<GithubAssetMeta> = Vec::new();
     for release in releases.into_iter().take(100) {
-        if release.draft || release.prerelease {
+        if release.draft {
             continue;
         }
-        if out
-            .iter()
-            .any(|a: &GithubAssetMeta| a.filename == "annotations-android.apk")
-            && out
-                .iter()
-                .any(|a| a.filename == "annotations-linux-x64.tar.gz")
+        if ReleasePlatform::ALL
+            .into_iter()
+            .all(|p| out.iter().any(|a| a.platform == p && !a.prerelease))
         {
             break;
         }
@@ -226,10 +274,8 @@ async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError>
             .map(|a| a.browser_download_url.clone());
         let mut sum_by_name = std::collections::HashMap::new();
         let needs_sums = release.assets.iter().any(|a| {
-            matches!(
-                a.name.as_str(),
-                "annotations-android.apk" | "annotations-linux-x64.tar.gz"
-            ) && a.digest.as_deref().and_then(valid_hex_sha256).is_none()
+            ReleasePlatform::from_github_asset(&a.name).is_some()
+                && a.digest.as_deref().and_then(valid_hex_sha256).is_none()
         });
         if needs_sums
             && let Some(url) = sums_url
@@ -247,13 +293,9 @@ async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError>
             }
         }
         for asset in release.assets {
-            if !matches!(
-                asset.name.as_str(),
-                "annotations-android.apk" | "annotations-linux-x64.tar.gz"
-            ) || out.iter().any(|a| a.filename == asset.name)
-            {
+            let Some(platform) = ReleasePlatform::from_github_asset(&asset.name) else {
                 continue;
-            }
+            };
             let sha256 = asset
                 .digest
                 .as_deref()
@@ -266,6 +308,8 @@ async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError>
                 continue;
             }
             out.push(GithubAssetMeta {
+                platform,
+                prerelease: release.prerelease,
                 version: version.clone(),
                 filename: asset.name,
                 size_bytes: asset.size,
@@ -291,13 +335,11 @@ async fn github_asset_for(
     if app.store.github_release_api_url.trim().is_empty() {
         return Ok(None);
     }
-    let target_name = match platform {
-        ReleasePlatform::Android => "annotations-android.apk",
-        ReleasePlatform::LinuxX64 => "annotations-linux-x64.tar.gz",
-    };
-    // A Linux-only latest tag must never replace or hide the active Android
+    // A single-platform latest tag must never replace or hide another active
     // release. With an active pointer, resolve its tag and require exact bytes.
-    // Without one, use bounded published history independently per platform.
+    // Without one, use bounded published history independently per platform,
+    // preferring non-prerelease releases and falling back to prereleases only
+    // when no stable release carries an asset for that platform.
     let active = app_releases::get_active(&app.store, platform).await?;
     let configured = app.store.github_release_api_url.trim();
     let api_url = if let Some(root) = configured.strip_suffix("/latest") {
@@ -309,14 +351,24 @@ async fn github_asset_for(
         configured.to_owned()
     };
     let assets = github_assets(&api_url).await?;
-    Ok(assets.into_iter().find(|a| {
-        a.filename == target_name
-            && active.as_ref().is_none_or(|release| {
-                a.version == release.version
-                    && a.sha256 == release.sha256
-                    && a.size_bytes == release.size_bytes
-            })
-    }))
+    if let Some(release) = active {
+        return Ok(assets.into_iter().find(|a| {
+            a.platform == platform
+                && a.version == release.version
+                && a.sha256 == release.sha256
+                && a.size_bytes == release.size_bytes
+        }));
+    }
+    let stable = assets
+        .iter()
+        .find(|a| a.platform == platform && !a.prerelease)
+        .cloned();
+    if stable.is_some() {
+        return Ok(stable);
+    }
+    Ok(assets
+        .into_iter()
+        .find(|a| a.platform == platform && a.prerelease))
 }
 
 async fn metadata(app: &App, platform: ReleasePlatform) -> Result<Response, NoteError> {
@@ -343,6 +395,7 @@ async fn metadata(app: &App, platform: ReleasePlatform) -> Result<Response, Note
                     size_bytes: Some(release.size_bytes),
                     sha256: Some(release.sha256.clone()),
                     download_path: platform.download_path(),
+                    source: Some("fsm"),
                 })
                 .into_response());
             }
@@ -361,6 +414,7 @@ async fn metadata(app: &App, platform: ReleasePlatform) -> Result<Response, Note
             size_bytes: Some(gh.size_bytes),
             sha256: Some(gh.sha256),
             download_path: platform.download_path(),
+            source: Some("github"),
         })
         .into_response());
     }
@@ -371,6 +425,7 @@ async fn metadata(app: &App, platform: ReleasePlatform) -> Result<Response, Note
         size_bytes: None,
         sha256: None,
         download_path: platform.download_path(),
+        source: None,
     })
     .into_response())
 }
@@ -389,6 +444,22 @@ async fn linux_download(
     headers: HeaderMap,
 ) -> Result<Response, NoteError> {
     download(&app, ReleasePlatform::LinuxX64, method, &headers).await
+}
+
+async fn macos_download(
+    State(app): State<App>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, NoteError> {
+    download(&app, ReleasePlatform::Macos, method, &headers).await
+}
+
+async fn ios_download(
+    State(app): State<App>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, NoteError> {
+    download(&app, ReleasePlatform::Ios, method, &headers).await
 }
 
 fn attach_download_headers(response: &mut Response, filename: &str, sha256: &str, head: bool) {
@@ -418,10 +489,17 @@ async fn stream_github_asset(
     method: Method,
     headers: &HeaderMap,
 ) -> Result<Response, NoteError> {
+    let parsed = reqwest::Url::parse(&gh.download_url)
+        .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?;
+    let allow_loopback =
+        parsed.scheme() == "http" && parsed.host_str().is_some_and(is_loopback_host);
+    if !is_trusted_github_asset_url(&parsed, allow_loopback) {
+        return Err(NoteError::from(crate::core::Error::unavailable()));
+    }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(900))
-        .redirect(reqwest::redirect::Policy::limited(6))
-        .user_agent("annotations-api/2.2")
+        .redirect(trusted_redirect_policy(allow_loopback))
+        .user_agent("annotations-api/2.10")
         .build()
         .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?;
     let mut req = client.request(
@@ -430,7 +508,7 @@ async fn stream_github_asset(
         } else {
             reqwest::Method::GET
         },
-        &gh.download_url,
+        parsed,
     );
     if let Some(range) = headers.get(header::RANGE) {
         req = req.header(header::RANGE, range);
@@ -439,12 +517,36 @@ async fn stream_github_asset(
         .send()
         .await
         .map_err(|_| NoteError::from(crate::core::Error::unavailable()))?;
+    if upstream.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+        let h = response.headers_mut();
+        h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        if let Some(cr) = upstream.headers().get(header::CONTENT_RANGE).cloned() {
+            h.insert(header::CONTENT_RANGE, cr);
+        }
+        return Ok(response);
+    }
     if !upstream.status().is_success() {
         return Err(NoteError::from(crate::core::Error::unavailable()));
     }
     let status = upstream.status();
-    let content_length = upstream
-        .content_length()
+    let header_len = upstream
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&n| !(method == Method::HEAD && status == StatusCode::OK && n == 0));
+    let content_length = header_len
+        .or_else(|| {
+            upstream
+                .content_length()
+                .filter(|&n| !(method == Method::HEAD && status == StatusCode::OK && n == 0))
+        })
         .or_else(|| (status == StatusCode::OK).then_some(gh.size_bytes));
     let content_range = upstream.headers().get(header::CONTENT_RANGE).cloned();
     let mut response = if method == Method::HEAD {
@@ -637,11 +739,7 @@ async fn admin_upload(
     let Some(bytes) = file_bytes else {
         return Err(NoteError::invalid("missing_file", "file field is required"));
     };
-    let default_name = match platform {
-        ReleasePlatform::Android => "annotations-android.apk",
-        ReleasePlatform::LinuxX64 => "annotations-linux-x64.tar.gz",
-    };
-    let filename = filename.unwrap_or_else(|| default_name.to_owned());
+    let filename = filename.unwrap_or_else(|| platform.default_filename().to_owned());
     let created_by = headers
         .get("x-uuid")
         .and_then(|v| v.to_str().ok())
