@@ -136,6 +136,10 @@ async fn migrations_apply_on_clean_database_and_rerun_safely() {
             "ALTER TABLE notes ADD COLUMN IF NOT EXISTS auto_sync_enabled INTEGER NOT NULL DEFAULT 0 CHECK (auto_sync_enabled IN (0, 1))"
         )
     );
+    assert!(
+        include_str!("../migrations/032_v2_app_releases_apple_platforms.sql")
+            .contains("CHECK (platform IN ('android', 'linux-x64', 'macos', 'ios'))")
+    );
     for table in V2_TABLES {
         let sql =
             format!("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='{table}'");

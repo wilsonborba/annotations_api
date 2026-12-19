@@ -1,5 +1,5 @@
-//! Domain rules for uploading, validating and managing Android and Linux application
-//! release artifacts in FSM, CouchDB and PostgreSQL.
+//! Domain rules for uploading, validating and managing Android, Linux, macOS and iOS
+//! application release artifacts in FSM, CouchDB and PostgreSQL.
 use crate::{
     core::id,
     dal::{
@@ -46,7 +46,7 @@ fn valid_filename(value: &str, platform: ReleasePlatform) -> bool {
 
 fn valid_magic(bytes: &[u8], platform: ReleasePlatform) -> bool {
     match platform {
-        ReleasePlatform::Android => {
+        ReleasePlatform::Android | ReleasePlatform::Macos | ReleasePlatform::Ios => {
             bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06")
         }
         ReleasePlatform::LinuxX64 => bytes.starts_with(&[0x1f, 0x8b]),
