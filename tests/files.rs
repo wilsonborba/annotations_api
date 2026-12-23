@@ -1421,3 +1421,60 @@ async fn abandoned_temporary_job_copy_expires_without_deleting_originals_or_live
         );
     }
 }
+
+#[tokio::test]
+async fn voice_attachment_reads_require_owner_or_published_note() {
+    let (_, router) = setup().await;
+    let audio = b"RIFF\x04\x00\x00\x00WAVE";
+    let file = ready_file(&router, A, "audio/wav", audio).await;
+    let private_path = format!("/files/{file}/content");
+    let own = call(&router, "GET", &private_path, Some(A), &[], vec![]).await;
+    assert_eq!(own.status, StatusCode::OK);
+    assert_eq!(own.bytes, audio);
+    let other = call(&router, "GET", &private_path, Some(B), &[], vec![]).await;
+    assert_eq!(other.status, StatusCode::NOT_FOUND);
+    let cues = json!([{"start_ms":0,"end_ms":55,"text":"Edited phrase"}]);
+    let r = call(
+        &router,
+        "POST",
+        "/notes",
+        Some(A),
+        &[("content-type", "application/json")],
+        json!({"client_note_id":"voice-note", "main_representation":"original",
+        "representations":{"original":{"document":{
+            "page":{"width":1000,"background":{"kind":"blank"}},
+            "items":[{"id":"a1","kind":"file_card","x":0,"y":0,"width":200,"height":100,
+                      "file_id":file,"voice_cues":cues}]
+        }}}})
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.json());
+    let created = r.json();
+    let id = created["note_id"].as_str().unwrap();
+    let revision = created["revisions"][0]["revision_id"].as_str().unwrap();
+    let public_path = format!("/media/{file}?note_id={id}&view=original");
+    assert_eq!(
+        call(&router, "GET", &public_path, None, &[], vec![])
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        publish_original(&router, A, id, revision, "0").await.status,
+        StatusCode::OK
+    );
+    let public = call(
+        &router,
+        "GET",
+        &public_path,
+        None,
+        &[("range", "bytes=0-3")],
+        vec![],
+    )
+    .await;
+    assert_eq!(public.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(public.bytes, b"RIFF");
+    assert_eq!(public.headers["x-content-type-options"], "nosniff");
+}

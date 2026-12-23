@@ -807,3 +807,28 @@ async fn csv_table_column_widths_and_row_heights_validate_across_all_families() 
         );
     }
 }
+
+#[test]
+fn voice_metadata_is_optional_on_file_cards_and_preserves_timing() {
+    let card = json!({"id":"clip","kind":"file_card","file_id":"voice-1"});
+    let check = |card: Value| {
+        note_documents::check_document(Family::Typed, 1, &json!({"blocks":[card]}), &NOTE_LIMITS)
+    };
+    assert!(check(card.clone()).is_ok());
+    let mut voice = card.clone();
+    voice["voice_cues"] = json!([]);
+    assert!(check(voice.clone()).is_ok());
+    voice["voice_duration_ms"] = json!(850);
+    voice["voice_peaks"] = json!([0, 0.4, 1]);
+    voice["voice_cues"] = json!([{"start_ms":50,"end_ms":850,"text":"A caption"}]);
+    assert!(check(voice.clone()).is_ok());
+    let mut invalid = voice.clone();
+    invalid["voice_cues"][0]["end_ms"] = json!(50);
+    assert!(check(invalid).is_err());
+    let mut invalid = voice.clone();
+    invalid["voice_peaks"] = json!([1.1]);
+    assert!(check(invalid).is_err());
+    let mut invalid = card;
+    invalid["voice_duration_ms"] = json!(850);
+    assert!(check(invalid).is_err());
+}
