@@ -12,9 +12,9 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    body::Bytes,
+    body::{Body, Bytes, to_bytes},
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
         sse::{self, KeepAlive},
@@ -22,7 +22,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use futures_util::stream;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::VecDeque, convert::Infallible};
 
 pub fn routes() -> Router<App> {
@@ -34,6 +34,95 @@ pub fn routes() -> Router<App> {
         .route("/transcriptions/{run_id}/execution", delete(cancel))
         .route("/transcriptions/{run_id}/feedback", post(feedback))
         .layer(DefaultBodyLimit::max(notes::MAX_BODY_BYTES + 1))
+        .merge(Router::new().route("/transcriptions/voice", post(voice)))
+}
+
+const VOICE_BYTES: usize = crate::core::FILE_LIMITS.transcription_bytes as usize;
+
+fn voice_reply(status: StatusCode, code: &str, text: &str, data: Value) -> Response {
+    (
+        status,
+        Json(json!({"message": {"code": code, "text": text}, "data": data})),
+    )
+        .into_response()
+}
+
+async fn voice(
+    State(app): State<App>,
+    owner: Result<Owner, NoteError>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let Owner(owner) = match owner {
+        Ok(owner) => owner,
+        Err(error) => return voice_reply(error.status, &error.code, &error.message, Value::Null),
+    };
+    let mime = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or_default().trim());
+    if !mime.is_some_and(|value| value.eq_ignore_ascii_case("audio/wav")) {
+        return voice_reply(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "invalid_voice_audio",
+            "Voice transcription requires WAV audio",
+            Value::Null,
+        );
+    }
+    let Ok(wav) = to_bytes(body, VOICE_BYTES).await else {
+        return voice_reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "voice_too_large",
+            "Audio exceeds the 20 MB limit",
+            Value::Null,
+        );
+    };
+    if wav.get(..4) != Some(b"RIFF") || wav.get(8..12) != Some(b"WAVE") {
+        return voice_reply(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "invalid_voice_audio",
+            "Voice transcription requires WAV audio",
+            Value::Null,
+        );
+    }
+    match app.store.cortex.transcribe_voice(&owner, wav).await {
+        Ok(result) => voice_reply(
+            StatusCode::OK,
+            "voice_transcribed",
+            "Audio transcribed",
+            json!(result),
+        ),
+        Err(error) => {
+            let (status, code, message) = match error.0 {
+                StatusCode::UNPROCESSABLE_ENTITY if error.1.starts_with("no_speech:") => (
+                    error.0,
+                    "no_speech",
+                    "No speech could be detected in the audio",
+                ),
+                StatusCode::TOO_MANY_REQUESTS => (
+                    error.0,
+                    "transcription_busy",
+                    "Voice transcription is busy. Try again shortly.",
+                ),
+                StatusCode::PAYLOAD_TOO_LARGE => (
+                    error.0,
+                    "voice_too_large",
+                    "Audio exceeds the transcription limit",
+                ),
+                StatusCode::UNPROCESSABLE_ENTITY | StatusCode::UNSUPPORTED_MEDIA_TYPE => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_voice_audio",
+                    "The audio could not be transcribed",
+                ),
+                _ => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "transcription_unavailable",
+                    "Voice transcription is temporarily unavailable",
+                ),
+            };
+            voice_reply(status, code, message, Value::Null)
+        }
+    }
 }
 
 fn status(created: bool) -> StatusCode {

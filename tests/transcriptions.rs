@@ -1040,3 +1040,71 @@ async fn local_only_completed_run_can_be_accepted_while_other_note_run_is_reject
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
     assert_eq!(r.body["code"], "transcription_source_mismatch");
 }
+
+#[tokio::test]
+async fn voice_transcription_passes_scoped_audio_without_storing() {
+    use axum::{Json, extract::Multipart, routing::post};
+    const WAV: &[u8] = b"RIFF\x04\x00\x00\x00WAVE";
+    let upstream = Router::new().route(
+        "/voice/transcriptions",
+        post(|headers: HeaderMap, mut form: Multipart| async move {
+            assert_eq!(headers["x-uuid"], A);
+            let app = form.next_field().await.unwrap().unwrap();
+            assert_eq!(app.name(), Some("app_id"));
+            assert_eq!(app.text().await.unwrap(), "annotations");
+            let file = form.next_field().await.unwrap().unwrap();
+            assert_eq!(file.name(), Some("file"));
+            assert_eq!(file.content_type(), Some("audio/wav"));
+            assert_eq!(file.bytes().await.unwrap().as_ref(), WAV);
+            assert!(form.next_field().await.unwrap().is_none());
+            Json(json!({"data": {"text": "voice note", "segments": [{"start_ms": 50, "end_ms": 800, "text": "voice note"}]}}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let mut store = Store::fixture().await;
+    store.cortex = annotations_api::dal::cortex::HttpCortex::client(
+        format!("http://{address}"),
+        reqwest::Client::new(),
+    );
+    let router = router(store.clone());
+    let send = |owner: Option<&str>, kind: &str, bytes: &'static [u8]| {
+        let mut request = Request::post("/transcriptions/voice").header("content-type", kind);
+        if let Some(owner) = owner {
+            request = request.header("x-uuid", owner);
+        }
+        router
+            .clone()
+            .oneshot(request.body(Body::from(bytes)).unwrap())
+    };
+    assert_eq!(
+        send(None, "audio/wav", WAV).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(Some(A), "audio/wav", b"not audio")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    let response = send(Some(A), "audio/wav", WAV).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1000)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({
+            "message": {"code":"voice_transcribed","text":"Audio transcribed"},
+            "data": {"text": "voice note", "segments": [{"start_ms": 50, "end_ms": 800, "text": "voice note"}]}
+        })
+    );
+    let file_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files")
+        .fetch_one(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(file_count, 0);
+    task.abort();
+}

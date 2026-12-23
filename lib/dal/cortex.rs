@@ -32,6 +32,20 @@ pub struct StartedChat {
     pub immediate_output: Option<CortexOutput>,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct VoiceSegment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct VoiceTranscript {
+    pub text: String,
+    #[serde(default)]
+    pub segments: Vec<VoiceSegment>,
+}
+
 pub type AcceptanceObserver =
     Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
@@ -39,6 +53,13 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait CortexClient: Send + Sync {
     fn is_configured(&self) -> bool;
+    fn transcribe_voice<'a>(
+        &'a self,
+        _owner: &'a str,
+        _wav: axum::body::Bytes,
+    ) -> BoxFuture<'a, Result<VoiceTranscript>> {
+        Box::pin(async { Err(disabled()) })
+    }
     fn upload_file<'a>(
         &'a self,
         owner: &'a str,
@@ -239,6 +260,56 @@ impl CortexClient for HttpCortex {
     fn is_configured(&self) -> bool {
         true
     }
+    fn transcribe_voice<'a>(
+        &'a self,
+        owner: &'a str,
+        wav: axum::body::Bytes,
+    ) -> BoxFuture<'a, Result<VoiceTranscript>> {
+        Box::pin(async move {
+            let audio =
+                Part::stream_with_length(reqwest::Body::from(wav.clone()), wav.len() as u64)
+                    .file_name("voice-note.wav")
+                    .mime_str("audio/wav")
+                    .map_err(|_| Error::unavailable())?;
+            let response = self
+                .http
+                .post(format!("{}/voice/transcriptions", self.base_url))
+                .header("x-uuid", owner)
+                .multipart(
+                    Form::new()
+                        .text("app_id", "annotations")
+                        .part("file", audio),
+                )
+                .timeout(std::time::Duration::from_secs(270))
+                .send()
+                .await
+                .map_err(|_| Error::unavailable())?;
+            if response.status() == StatusCode::UNPROCESSABLE_ENTITY {
+                let body: Value = response.json().await.map_err(|_| Error::unavailable())?;
+                if body["data"]["error_number"].as_u64() == Some(1063) {
+                    return Err(Error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "no_speech: No speech could be detected in the audio".into(),
+                    ));
+                }
+                return Err(map_cortex_error(
+                    Some(StatusCode::UNPROCESSABLE_ENTITY),
+                    None,
+                ));
+            }
+            if !response.status().is_success() {
+                return Err(cortex_http_error(response).await);
+            }
+            let body: Value = response.json().await.map_err(|_| Error::unavailable())?;
+            let by_scope: VoiceTranscript =
+                serde_json::from_value(body["data"].clone()).map_err(|_| Error::unavailable())?;
+            if by_scope.text.trim().is_empty() {
+                return Err(Error::unavailable());
+            }
+            Ok(by_scope)
+        })
+    }
+
     fn upload_file<'a>(
         &'a self,
         owner: &'a str,
