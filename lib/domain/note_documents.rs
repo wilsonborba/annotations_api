@@ -556,7 +556,15 @@ impl Ctx<'_> {
     /// Cards shared by every family. `base` lists the keys of the container.
     fn card(&mut self, item: &Obj, kind: &str, base: &[&str]) -> R<()> {
         match kind {
-            "file_card" | "pdf_preview" => {
+            "file_card" => {
+                item.allow_with(
+                    base,
+                    &["file_id", "voice_cues", "voice_duration_ms", "voice_peaks"],
+                )?;
+                self.file(item, "file_id")?;
+                voice_cues(item)
+            }
+            "pdf_preview" => {
                 item.allow_with(base, &["file_id"])?;
                 self.file(item, "file_id")
             }
@@ -1126,6 +1134,61 @@ fn plain_text(s: &str, path: String) -> R<()> {
     }
     Ok(())
 }
+fn voice_cues(card: &Obj) -> R<()> {
+    let has_duration = card.map.contains_key("voice_duration_ms");
+    let has_peaks = card.map.contains_key("voice_peaks");
+    if !card.map.contains_key("voice_cues") && !has_duration && !has_peaks {
+        return Ok(());
+    }
+    if has_duration {
+        let duration = card
+            .req("voice_duration_ms")?
+            .as_u64()
+            .ok_or_else(|| DocumentError::new("invalid_type", card.at("voice_duration_ms")))?;
+        if !(1..=600_000).contains(&duration) {
+            return fail("out_of_range", card.at("voice_duration_ms"));
+        }
+    }
+    if has_peaks {
+        let peaks = card.arr("voice_peaks")?;
+        if !(1..=96).contains(&peaks.len())
+            || !peaks.iter().all(|peak| {
+                peak.as_f64()
+                    .is_some_and(|value| (0.0..=1.0).contains(&value))
+            })
+        {
+            return fail("out_of_range", card.at("voice_peaks"));
+        }
+    }
+    let cues = card.arr("voice_cues")?;
+    if cues.len() > 1000 {
+        return fail("out_of_range", card.at("voice_cues"));
+    }
+    let mut prior_start = 0;
+    for (index, cue) in cues.iter().enumerate() {
+        let cue = Obj::new(cue, &format!("{}[{index}]", card.at("voice_cues")))?;
+        cue.allow(&["start_ms", "end_ms", "text"])?;
+        let start = cue
+            .req("start_ms")?
+            .as_u64()
+            .ok_or_else(|| DocumentError::new("invalid_type", cue.at("start_ms")))?;
+        let end = cue
+            .req("end_ms")?
+            .as_u64()
+            .ok_or_else(|| DocumentError::new("invalid_type", cue.at("end_ms")))?;
+        if start < prior_start || start >= end || end > 600_000 {
+            return fail("out_of_range", cue.at("end_ms"));
+        }
+        let text = cue.str("text")?;
+        if text.chars().count() > 2000 {
+            return fail("out_of_range", cue.at("text"));
+        }
+        plain_text(text, cue.at("text"))?;
+        prior_start = start;
+    }
+    Ok(())
+}
+
 fn opt_text(item: &Obj, key: &str) -> R<()> {
     if item.opt(key).is_some() {
         plain_text(item.str(key)?, item.at(key))?;

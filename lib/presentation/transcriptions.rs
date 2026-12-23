@@ -2,6 +2,7 @@
 //! identity only. Business rules live in `domain::transcriptions`.
 use crate::{
     core::TRANSCRIPTION_LIMITS,
+    dal::cortex::VoiceTranscript,
     domain::{
         App,
         notes::{self, NoteError},
@@ -14,7 +15,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
         sse::{self, KeepAlive},
@@ -34,6 +35,35 @@ pub fn routes() -> Router<App> {
         .route("/transcriptions/{run_id}/execution", delete(cancel))
         .route("/transcriptions/{run_id}/feedback", post(feedback))
         .layer(DefaultBodyLimit::max(notes::MAX_BODY_BYTES + 1))
+        .merge(Router::new().route(
+            "/transcriptions/voice",
+            post(voice).layer(DefaultBodyLimit::max(VOICE_BYTES)),
+        ))
+}
+
+const VOICE_BYTES: usize = crate::core::FILE_LIMITS.transcription_bytes as usize;
+
+async fn voice(
+    State(app): State<App>,
+    Owner(owner): Owner,
+    headers: HeaderMap,
+    wav: Bytes,
+) -> Result<Json<VoiceTranscript>, NoteError> {
+    let mime = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or_default().trim());
+    if !mime.is_some_and(|value| value.eq_ignore_ascii_case("audio/wav"))
+        || wav.get(..4) != Some(b"RIFF")
+        || wav.get(8..12) != Some(b"WAVE")
+    {
+        return Err(NoteError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "invalid_voice_audio",
+            "Voice transcription requires WAV audio",
+        ));
+    }
+    Ok(Json(app.store.cortex.transcribe_voice(&owner, wav).await?))
 }
 
 fn status(created: bool) -> StatusCode {
