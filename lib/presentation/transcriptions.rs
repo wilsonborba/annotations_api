@@ -12,8 +12,8 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State, rejection::BytesRejection},
+    body::{Body, Bytes, to_bytes},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
@@ -34,10 +34,7 @@ pub fn routes() -> Router<App> {
         .route("/transcriptions/{run_id}/execution", delete(cancel))
         .route("/transcriptions/{run_id}/feedback", post(feedback))
         .layer(DefaultBodyLimit::max(notes::MAX_BODY_BYTES + 1))
-        .merge(Router::new().route(
-            "/transcriptions/voice",
-            post(voice).layer(DefaultBodyLimit::max(VOICE_BYTES)),
-        ))
+        .merge(Router::new().route("/transcriptions/voice", post(voice)))
 }
 
 const VOICE_BYTES: usize = crate::core::FILE_LIMITS.transcription_bytes as usize;
@@ -54,39 +51,33 @@ async fn voice(
     State(app): State<App>,
     owner: Result<Owner, NoteError>,
     headers: HeaderMap,
-    wav: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Response {
     let Owner(owner) = match owner {
         Ok(owner) => owner,
         Err(error) => return voice_reply(error.status, &error.code, &error.message, Value::Null),
     };
-    let wav = match wav {
-        Ok(wav) => wav,
-        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-            return voice_reply(
-                error.status(),
-                "voice_too_large",
-                "Audio exceeds the 20 MB limit",
-                Value::Null,
-            );
-        }
-        Err(_) => {
-            return voice_reply(
-                StatusCode::BAD_REQUEST,
-                "invalid_voice_audio",
-                "Could not read audio",
-                Value::Null,
-            );
-        }
-    };
     let mime = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(|value| value.split(';').next().unwrap_or_default().trim());
-    if !mime.is_some_and(|value| value.eq_ignore_ascii_case("audio/wav"))
-        || wav.get(..4) != Some(b"RIFF")
-        || wav.get(8..12) != Some(b"WAVE")
-    {
+    if !mime.is_some_and(|value| value.eq_ignore_ascii_case("audio/wav")) {
+        return voice_reply(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "invalid_voice_audio",
+            "Voice transcription requires WAV audio",
+            Value::Null,
+        );
+    }
+    let Ok(wav) = to_bytes(body, VOICE_BYTES).await else {
+        return voice_reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "voice_too_large",
+            "Audio exceeds the 20 MB limit",
+            Value::Null,
+        );
+    };
+    if wav.get(..4) != Some(b"RIFF") || wav.get(8..12) != Some(b"WAVE") {
         return voice_reply(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "invalid_voice_audio",
