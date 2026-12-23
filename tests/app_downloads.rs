@@ -1268,3 +1268,132 @@ async fn apple_github_prerelease_fallback_prefers_stable_and_streams_ranges() {
 
     task.abort();
 }
+
+#[tokio::test]
+async fn macos_installer_is_a_separate_companion_of_the_active_zip() {
+    let zip = b"PK\x03\x04legacy-mac-archive";
+    let dmg = b"synthetic installer file";
+    let zip_sha = format!("{:x}", Sha256::digest(zip));
+    let dmg_sha = format!("{:x}", Sha256::digest(dmg));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let release = serde_json::json!({
+        "tag_name": "v2.13.0", "draft": false, "prerelease": false,
+        "assets": [
+            {"name":"annotations-2.13.0-macos-universal-development.zip","size": zip.len(),
+             "digest":format!("sha256:{zip_sha}"),"browser_download_url":format!("{base}/mac.zip")},
+            {"name":"annotations-2.13.0-macos-universal-development.dmg","size": dmg.len(),
+             "digest":format!("sha256:{dmg_sha}"),"browser_download_url":format!("{base}/mac.dmg")}
+        ]
+    });
+    let upstream = Router::new()
+        .route(
+            "/releases/tags/v2.13.0",
+            get(move || {
+                let release = release.clone();
+                async move { axum::Json(release) }
+            }),
+        )
+        .route(
+            "/mac.dmg",
+            get(move |headers: axum::http::HeaderMap| async move {
+                if headers.get(header::RANGE).is_some() {
+                    return (
+                        StatusCode::PARTIAL_CONTENT,
+                        [(header::CONTENT_RANGE, format!("bytes 0-3/{}", dmg.len()))],
+                        dmg[..4].to_vec(),
+                    )
+                        .into_response();
+                }
+                dmg.as_slice().into_response()
+            })
+            .head(move || async move { [(header::CONTENT_LENGTH, dmg.len().to_string())] }),
+        );
+    tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let mut store = Store::fixture().await;
+    store.github_release_api_url = format!("{base}/releases/latest");
+    let router = presentation::router(App { store });
+    let missing = call(
+        &router,
+        "GET",
+        "/downloads/macos/installer",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(missing.json()["available"], false);
+
+    let upload = multipart_body(
+        "apple-dmg",
+        "2.13.0",
+        "annotations-2.13.0-macos-universal-development.zip",
+        zip,
+        &[],
+    );
+    let stored = call(
+        &router,
+        "POST",
+        "/admin/downloads/macos",
+        &[
+            ADMIN,
+            ("content-type", "multipart/form-data; boundary=apple-dmg"),
+        ],
+        Body::from(upload),
+    )
+    .await;
+    assert_eq!(stored.status, StatusCode::CREATED, "{:?}", stored.json());
+    let legacy = call(&router, "GET", "/downloads/macos", &[], Body::empty()).await;
+    assert_eq!(legacy.json()["sha256"], zip_sha);
+    assert_eq!(
+        legacy.json()["download_path"],
+        "/downloads/macos/development.zip"
+    );
+    let legacy_bytes = call(
+        &router,
+        "GET",
+        "/downloads/macos/development.zip",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(legacy_bytes.body, zip);
+    assert_eq!(
+        legacy_bytes.headers[header::CONTENT_TYPE],
+        "application/zip"
+    );
+
+    let metadata = call(
+        &router,
+        "GET",
+        "/downloads/macos/installer",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(metadata.status, StatusCode::OK);
+    assert_eq!(metadata.json()["version"], "2.13.0");
+    assert_eq!(metadata.json()["sha256"], dmg_sha);
+    assert_eq!(metadata.json()["source"], "github");
+    let path = "/downloads/macos/installer.dmg";
+    assert_eq!(metadata.json()["download_path"], path);
+    let head = call(&router, "HEAD", path, &[], Body::empty()).await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert!(head.body.is_empty());
+    assert_eq!(head.headers[header::CONTENT_LENGTH], dmg.len().to_string());
+    let full = call(&router, "GET", path, &[], Body::empty()).await;
+    assert_eq!(full.body, dmg);
+    assert_eq!(
+        full.headers[header::CONTENT_TYPE],
+        "application/x-apple-diskimage"
+    );
+    let partial = call(
+        &router,
+        "GET",
+        path,
+        &[("range", "bytes=0-3")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(partial.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(partial.body, dmg[..4]);
+}

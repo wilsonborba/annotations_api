@@ -31,7 +31,11 @@ fn gateway_public(method: &str, path: &str) -> bool {
             )
             | ("GET" | "HEAD", ["downloads", "android", "apk"])
             | ("GET" | "HEAD", ["downloads", "linux-x64", "tar.gz"])
-            | ("GET" | "HEAD", ["downloads", "macos", "development.zip"])
+            | ("GET", ["downloads", "macos", "installer"])
+            | (
+                "GET" | "HEAD",
+                ["downloads", "macos", "development.zip" | "installer.dmg"]
+            )
             | ("GET" | "HEAD", ["downloads", "ios", "manual.ipa"])
     )
 }
@@ -97,6 +101,9 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/downloads/linux-x64/tar.gz", Access::Public),
     ("HEAD", "/downloads/linux-x64/tar.gz", Access::Public),
     ("GET", "/downloads/macos", Access::Public),
+    ("GET", "/downloads/macos/installer", Access::Public),
+    ("GET", "/downloads/macos/installer.dmg", Access::Public),
+    ("HEAD", "/downloads/macos/installer.dmg", Access::Public),
     ("GET", "/downloads/macos/development.zip", Access::Public),
     ("HEAD", "/downloads/macos/development.zip", Access::Public),
     ("GET", "/downloads/ios", Access::Public),
@@ -161,6 +168,7 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
         Access::Session,
     ),
     ("POST", "/transcriptions", Access::Session),
+    ("POST", "/transcriptions/voice", Access::Session),
     ("GET", "/transcriptions/{run_id}", Access::Session),
     ("GET", "/transcriptions/{run_id}/events", Access::Session),
     ("PUT", "/transcriptions/{run_id}/result", Access::Session),
