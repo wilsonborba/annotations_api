@@ -165,3 +165,13 @@ Migration028 adds a private cascading metadata table without changing documents,
 publications, schema defaults, or file references. Deploy this API before enabling
 clients that send the optional field; no client should silently discard local
 history when an older API refuses it.
+
+### Voice transcription
+
+`POST /transcriptions/voice` accepts up to 20,000,000 bytes of raw WAV audio
+with `Content-Type: audio/wav` and a signed-in Annotations session. It returns
+`data.text` and `data.segments` in the standard response envelope. Each segment
+contains Whisper's `start_ms`, `end_ms` and `text`. This operation creates no note, attachment, or Cortex memory record. Configure
+the existing `CORTEX_URL` with a Cortex API that implements
+`POST /voice/transcriptions`; the internal request uses the verified user's ID
+and the `annotations` scope. Ordinary audio attachments continue to use `/files`.

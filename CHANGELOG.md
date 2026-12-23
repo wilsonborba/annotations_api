@@ -1,3 +1,7 @@
+## 2.12.0
+
+- Add transient voice transcription through Cortex Whisper and retain editable timed captions with note audio attachments.
+
 ## 2.11.0
 
 - Add `build.rs` reading `ANNOTATIONS_DEPLOYED_AT` (with pure `std::time::SystemTime` ICT UTC+07:00 ISO-8601 fallback) and emitting `cargo:rustc-env=ANNOTATIONS_DEPLOYED_AT` and `cargo:rerun-if-env-changed=ANNOTATIONS_DEPLOYED_AT`.
