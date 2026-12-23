@@ -1,3 +1,7 @@
+## 2.13.0
+
+- Serve the verified macOS drag-to-Applications disk image beside the existing ZIP downloads.
+
 ## 2.12.0
 
 - Add transient voice transcription through Cortex Whisper and retain editable timed captions with note audio attachments.
