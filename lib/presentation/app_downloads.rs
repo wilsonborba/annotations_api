@@ -106,6 +106,11 @@ pub fn routes() -> Router<App> {
             get(linux_download).head(linux_download),
         )
         .route("/downloads/macos", get(macos_metadata))
+        .route("/downloads/macos/installer", get(macos_installer_metadata))
+        .route(
+            "/downloads/macos/installer.dmg",
+            get(macos_installer_download).head(macos_installer_download),
+        )
         .route(
             "/downloads/macos/development.zip",
             get(macos_download).head(macos_download),
@@ -145,6 +150,7 @@ async fn ios_metadata(State(app): State<App>) -> Result<Response, NoteError> {
 
 #[derive(Clone, Debug)]
 struct GithubAssetMeta {
+    installer: bool,
     platform: ReleasePlatform,
     prerelease: bool,
     version: String,
@@ -223,6 +229,12 @@ fn valid_hex_sha256(raw: &str) -> Option<String> {
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }
 
+const MAC_INSTALLER_PATH: &str = "/downloads/macos/installer.dmg";
+
+fn mac_installer_name(version: &str) -> String {
+    format!("annotations-{version}-macos-universal-development.dmg")
+}
+
 async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError> {
     if api_url.trim().is_empty() {
         return Err(NoteError::from(crate::core::Error::unavailable()));
@@ -257,10 +269,10 @@ async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError>
         if release.draft {
             continue;
         }
-        if ReleasePlatform::ALL
-            .into_iter()
-            .all(|p| out.iter().any(|a| a.platform == p && !a.prerelease))
-        {
+        if ReleasePlatform::ALL.into_iter().all(|p| {
+            out.iter()
+                .any(|a| a.platform == p && !a.installer && !a.prerelease)
+        }) {
             break;
         }
         let version = release.tag_name.trim().trim_start_matches('v').to_owned();
@@ -293,7 +305,12 @@ async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError>
             }
         }
         for asset in release.assets {
-            let Some(platform) = ReleasePlatform::from_github_asset(&asset.name) else {
+            let installer = asset.name == mac_installer_name(&version);
+            let platform = if installer {
+                ReleasePlatform::Macos
+            } else if let Some(platform) = ReleasePlatform::from_github_asset(&asset.name) {
+                platform
+            } else {
                 continue;
             };
             let sha256 = asset
@@ -309,6 +326,7 @@ async fn github_assets(api_url: &str) -> Result<Vec<GithubAssetMeta>, NoteError>
             }
             out.push(GithubAssetMeta {
                 platform,
+                installer,
                 prerelease: release.prerelease,
                 version: version.clone(),
                 filename: asset.name,
@@ -354,6 +372,7 @@ async fn github_asset_for(
     if let Some(release) = active {
         return Ok(assets.into_iter().find(|a| {
             a.platform == platform
+                && !a.installer
                 && a.version == release.version
                 && a.sha256 == release.sha256
                 && a.size_bytes == release.size_bytes
@@ -361,14 +380,14 @@ async fn github_asset_for(
     }
     let stable = assets
         .iter()
-        .find(|a| a.platform == platform && !a.prerelease)
+        .find(|a| a.platform == platform && !a.installer && !a.prerelease)
         .cloned();
     if stable.is_some() {
         return Ok(stable);
     }
     Ok(assets
         .into_iter()
-        .find(|a| a.platform == platform && a.prerelease))
+        .find(|a| a.platform == platform && !a.installer && a.prerelease))
 }
 
 async fn metadata(app: &App, platform: ReleasePlatform) -> Result<Response, NoteError> {
@@ -452,6 +471,67 @@ async fn macos_download(
     headers: HeaderMap,
 ) -> Result<Response, NoteError> {
     download(&app, ReleasePlatform::Macos, method, &headers).await
+}
+
+async fn macos_installer_asset(app: &App) -> Result<Option<GithubAssetMeta>, NoteError> {
+    let configured = app.store.github_release_api_url.trim();
+    if configured.is_empty() {
+        return Ok(None);
+    }
+    let Some(active) = app_releases::get_active(&app.store, ReleasePlatform::Macos).await? else {
+        return Ok(None);
+    };
+    let api_url = configured
+        .strip_suffix("/latest")
+        .map(|root| format!("{root}/tags/v{}", active.version))
+        .unwrap_or_else(|| configured.to_owned());
+    let assets = github_assets(&api_url).await?;
+    // A companion installer is published for the same verified active ZIP release.
+    if !assets.iter().any(|asset| {
+        !asset.installer
+            && asset.platform == ReleasePlatform::Macos
+            && asset.version == active.version
+            && asset.sha256 == active.sha256
+            && asset.size_bytes == active.size_bytes
+    }) {
+        return Ok(None);
+    }
+    Ok(assets
+        .into_iter()
+        .find(|asset| asset.installer && asset.version == active.version))
+}
+
+async fn macos_installer_metadata(State(app): State<App>) -> Result<Json<Availability>, NoteError> {
+    let asset = macos_installer_asset(&app).await?;
+    if let Some(asset) = &asset {
+        stream_github_asset(
+            asset,
+            ReleasePlatform::Macos,
+            Method::HEAD,
+            &HeaderMap::new(),
+        )
+        .await?;
+    }
+    Ok(Json(Availability {
+        available: asset.is_some(),
+        version: asset.as_ref().map(|asset| asset.version.clone()),
+        filename: asset.as_ref().map(|asset| asset.filename.clone()),
+        size_bytes: asset.as_ref().map(|asset| asset.size_bytes),
+        sha256: asset.as_ref().map(|asset| asset.sha256.clone()),
+        download_path: MAC_INSTALLER_PATH,
+        source: asset.as_ref().map(|_| "github"),
+    }))
+}
+
+async fn macos_installer_download(
+    State(app): State<App>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, NoteError> {
+    let Some(asset) = macos_installer_asset(&app).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    stream_github_asset(&asset, ReleasePlatform::Macos, method, &headers).await
 }
 
 async fn ios_download(
@@ -558,7 +638,11 @@ async fn stream_github_asset(
     let h = response.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static(platform.content_type()),
+        HeaderValue::from_static(if gh.installer {
+            "application/x-apple-diskimage"
+        } else {
+            platform.content_type()
+        }),
     );
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(
