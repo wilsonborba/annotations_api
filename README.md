@@ -170,7 +170,8 @@ history when an older API refuses it.
 
 `POST /transcriptions/voice` accepts up to 20,000,000 bytes of raw WAV audio
 with `Content-Type: audio/wav` and a signed-in Annotations session. It returns
-`{"text":"…","segments":[{"start_ms":100,"end_ms":450,"text":"…"}]}` using Whisper segment timestamps and creates no note, attachment, or Cortex memory record. Configure
+`data.text` and `data.segments` in the standard response envelope. Each segment
+contains Whisper's `start_ms`, `end_ms` and `text`. This operation creates no note, attachment, or Cortex memory record. Configure
 the existing `CORTEX_URL` with a Cortex API that implements
 `POST /voice/transcriptions`; the internal request uses the verified user's ID
 and the `annotations` scope. Ordinary audio attachments continue to use `/files`.

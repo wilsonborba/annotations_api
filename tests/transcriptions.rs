@@ -1096,7 +1096,10 @@ async fn voice_transcription_passes_scoped_audio_without_storing() {
         .unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap(),
-        json!({"text": "voice note", "segments": [{"start_ms": 50, "end_ms": 800, "text": "voice note"}]})
+        json!({
+            "message": {"code":"voice_transcribed","text":"Audio transcribed"},
+            "data": {"text": "voice note", "segments": [{"start_ms": 50, "end_ms": 800, "text": "voice note"}]}
+        })
     );
     let file_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files")
         .fetch_one(&store.db)
