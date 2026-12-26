@@ -73,6 +73,15 @@ pub trait CortexClient: Send + Sync {
         text: &'a str,
         file_ids: Vec<String>,
     ) -> BoxFuture<'a, Result<StartedChat>>;
+    fn start_chat_with_model<'a>(
+        &'a self,
+        owner: &'a str,
+        text: &'a str,
+        file_ids: Vec<String>,
+        _model_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<StartedChat>> {
+        self.start_chat(owner, text, file_ids)
+    }
     fn start_chat_observed<'a>(
         &'a self,
         owner: &'a str,
@@ -170,6 +179,61 @@ impl HttpCortex {
                 http,
             })
         }
+    }
+
+    async fn send_temporary_chat(
+        &self,
+        owner: &str,
+        text: &str,
+        file_ids: Vec<String>,
+        model_id: Option<&str>,
+        accepted: Option<AcceptanceObserver>,
+    ) -> Result<StartedChat> {
+        let mut payload = json!({
+            "app_id": "annotations",
+            "chat_origin": "web",
+            "text": text,
+            "file_ids": file_ids,
+            "temporary": true,
+            "use_memory": false,
+            "thinking": false,
+            "persona_id": Value::Null,
+            "needs_web": false,
+            "stream": true
+        });
+        if let Some(model) = model_id {
+            payload["model"] = json!(model);
+        }
+        let response = self
+            .http
+            .post(format!("{}/chats", self.base_url))
+            .header("x-uuid", owner)
+            .timeout(std::time::Duration::from_secs(300))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|_| Error::unavailable())?;
+        if !response.status().is_success() {
+            return Err(cortex_http_error(response).await);
+        }
+        let mut stream = response.bytes_stream();
+        let mut decoder = TemporaryStream::default();
+        while let Some(chunk) = stream.next().await {
+            let Ok(chunk) = chunk else { break };
+            for event in decoder.push(&chunk)? {
+                if let Some((sid, oid)) = decoder.event(&event)?
+                    && let Some(cb) = accepted.as_ref()
+                {
+                    cb(sid, oid).await?;
+                }
+                if decoder.terminal {
+                    return decoder.finish();
+                }
+            }
+        }
+        // A lost accepted stream is recovered by its known IDs, never by
+        // replaying POST /chats. HTTP 200 alone is not acceptance.
+        decoder.finish()
     }
 }
 
@@ -351,12 +415,19 @@ impl CortexClient for HttpCortex {
         text: &'a str,
         file_ids: Vec<String>,
     ) -> BoxFuture<'a, Result<StartedChat>> {
-        self.start_chat_observed(
-            owner,
-            text,
-            file_ids,
-            Arc::new(|_, _| Box::pin(async { Ok(()) })),
-        )
+        self.start_chat_with_model(owner, text, file_ids, None)
+    }
+    fn start_chat_with_model<'a>(
+        &'a self,
+        owner: &'a str,
+        text: &'a str,
+        file_ids: Vec<String>,
+        model_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<StartedChat>> {
+        Box::pin(async move {
+            self.send_temporary_chat(owner, text, file_ids, model_id, None)
+                .await
+        })
     }
     fn start_chat_observed<'a>(
         &'a self,
@@ -366,38 +437,8 @@ impl CortexClient for HttpCortex {
         accepted: AcceptanceObserver,
     ) -> BoxFuture<'a, Result<StartedChat>> {
         Box::pin(async move {
-            let response = self
-                .http
-                .post(format!("{}/chats", self.base_url))
-                .header("x-uuid", owner)
-                .timeout(std::time::Duration::from_secs(300))
-                .json(
-                    &json!({"app_id":"annotations", "chat_origin":"web", "text":text,
-                    "file_ids":file_ids, "temporary":true, "use_memory":false,
-                    "thinking":false, "persona_id":Value::Null, "needs_web":false, "stream":true}),
-                )
-                .send()
+            self.send_temporary_chat(owner, text, file_ids, None, Some(accepted))
                 .await
-                .map_err(|_| Error::unavailable())?;
-            if !response.status().is_success() {
-                return Err(cortex_http_error(response).await);
-            }
-            let mut stream = response.bytes_stream();
-            let mut decoder = TemporaryStream::default();
-            while let Some(chunk) = stream.next().await {
-                let Ok(chunk) = chunk else { break };
-                for event in decoder.push(&chunk)? {
-                    if let Some((sid, oid)) = decoder.event(&event)? {
-                        accepted(sid, oid).await?;
-                    }
-                    if decoder.terminal {
-                        return decoder.finish();
-                    }
-                }
-            }
-            // A lost accepted stream is recovered by its known IDs, never by
-            // replaying POST /chats. HTTP200 alone is not acceptance.
-            decoder.finish()
         })
     }
     fn get_output<'a>(

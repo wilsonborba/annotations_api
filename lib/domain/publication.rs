@@ -66,6 +66,52 @@ pub fn public_document(document: &Value) -> Value {
     out
 }
 
+async fn project_public_document(store: &Store, document: &Value) -> Value {
+    let mut out = public_document(document);
+    if !store.tasks_api.is_configured() {
+        return out;
+    }
+    for key in ["items", "blocks"] {
+        let Some(orig_list) = document.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(out_list) = out.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for (orig_item, projected) in orig_list.iter().zip(out_list.iter_mut()) {
+            let Some(orig_map) = orig_item.as_object() else {
+                continue;
+            };
+            if orig_map.get("kind").and_then(Value::as_str) != Some("task_card") {
+                continue;
+            }
+            let Some(share_id) = orig_map
+                .get("public_share_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if let Ok(Some(public_view)) = store.tasks_api.get_public_task(share_id).await
+                && let Some(proj_map) = projected.as_object_mut()
+            {
+                proj_map.insert("restricted".into(), Value::Bool(false));
+                proj_map.insert(
+                    "public_share_id".into(),
+                    Value::String(public_view.public_share_id),
+                );
+                proj_map.insert("title".into(), Value::String(public_view.title));
+                proj_map.insert("status".into(), Value::String(public_view.status));
+                if let Some(due_date) = public_view.due_date {
+                    proj_map.insert("due_date".into(), Value::String(due_date));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn public_item(item: &Value) -> Value {
     let Some(map) = item.as_object() else {
         return item.clone();
@@ -630,7 +676,7 @@ pub async fn public_note(store: &Store, note_id: &str, view: Option<Representati
         representations.push(json!({
             "representation": p.representation.as_str(),
             "schema_version": p.schema_version,
-            "document": public_document(&stored["body"]),
+            "document": project_public_document(store, &stored["body"]).await,
         }));
     }
     if representations.is_empty() {

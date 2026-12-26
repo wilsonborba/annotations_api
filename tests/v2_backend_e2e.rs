@@ -1,6 +1,6 @@
 //! End-to-end verification of the v2 backend across all M4-M9 milestones (#39).
 use annotations_api::{
-    dal::{Store, plane::HttpPlane},
+    dal::{Store, tasks_api::HttpTasksApi},
     domain::App,
     presentation,
 };
@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
     body::Body,
     http::{HeaderMap, Request, StatusCode},
-    routing::post,
+    routing::{get, post},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -81,59 +81,64 @@ async fn call(
 
 #[tokio::test]
 async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
-    // 1. Real local HTTP Plane double verifying x-api-key header.
-    let plane_hits = Arc::new(AtomicUsize::new(0));
-    let plane_hits_srv = plane_hits.clone();
-    let fake_plane = Router::new()
+    // 1. Real local HTTP tasks_api double verifying Bearer key + x-uuid header.
+    let tasks_hits = Arc::new(AtomicUsize::new(0));
+    let tasks_hits_srv = tasks_hits.clone();
+    let fake_tasks_api = Router::new()
         .route(
-            "/api/v1/workspaces/asodya/projects/",
-            post(|| async {
-                (
-                    StatusCode::CREATED,
-                    Json(json!({"id": "proj-1", "identifier": "NOTES"})),
-                )
-            }),
-        )
-        .route(
-            "/api/v1/workspaces/asodya/projects/proj-1/states/",
-            axum::routing::get(|| async {
+            "/workspaces",
+            get(|| async {
                 (
                     StatusCode::OK,
                     Json(json!({
-                        "results": [
-                            {"id": "st-1", "name": "Todo", "group": "unstarted"},
-                            {"id": "st-done", "name": "Done", "group": "completed"}
-                        ]
+                        "message": {"code": "workspaces_listed", "text": "ok"},
+                        "data": {"workspaces": [{"id": "ws-e2e-1", "kind": "team", "owner_app_id": "annotations", "owner_user_uuid_id": OWNER_A}]}
                     })),
                 )
             }),
         )
         .route(
-            "/api/v1/workspaces/asodya/projects/proj-1/work-items/",
+            "/workspaces/ws-e2e-1/tasks",
             post(move |headers: HeaderMap, Json(body): Json<Value>| {
-                let hits = plane_hits_srv.clone();
+                let hits = tasks_hits_srv.clone();
                 async move {
-                    assert_eq!(headers.get("x-api-key").unwrap(), "plane-e2e-key");
+                    assert_eq!(headers.get("authorization").unwrap(), "Bearer tasks-e2e-key");
+                    assert_eq!(headers.get("x-uuid").unwrap(), OWNER_A);
                     hits.fetch_add(1, Ordering::SeqCst);
                     (
                         StatusCode::CREATED,
-                        Json(json!({"id": "plane-issue-1", "name": body["name"], "state": "st-1"})),
+                        Json(json!({
+                            "message": {"code": "task_created", "text": "ok"},
+                            "data": {
+                                "task": {
+                                    "id": "task-e2e-1",
+                                    "workspace_id": "ws-e2e-1",
+                                    "list_id": "list-1",
+                                    "title": body["title"],
+                                    "description": body["description"],
+                                    "status": "todo",
+                                    "visibility": "private",
+                                    "revision": 1,
+                                    "created_at": "2026-12-26T00:00:00Z",
+                                    "updated_at": "2026-12-26T00:00:00Z"
+                                }
+                            }
+                        })),
                     )
                 }
             }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let plane_addr = listener.local_addr().unwrap();
+    let tasks_addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, fake_plane).await.unwrap();
+        axum::serve(listener, fake_tasks_api).await.unwrap();
     });
 
     let mut store = Store::fixture().await;
     seed_schemas(&store).await;
-    store.plane = HttpPlane::client(
-        format!("http://{plane_addr}"),
-        "plane-e2e-key".into(),
-        "asodya".into(),
+    store.tasks_api = HttpTasksApi::client(
+        format!("http://{tasks_addr}"),
+        "tasks-e2e-key".into(),
         reqwest::Client::new(),
     );
     let router = presentation::router(App {
@@ -274,7 +279,7 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
     assert_eq!(st, StatusCode::OK, "{list_res}");
     assert!(!list_res.to_string().contains(OWNER_A));
 
-    // Instant room creation & Plane task HTTP adapter verification.
+    // Instant room creation & tasks_api HTTP adapter verification.
     let (st, room) = call(
         &router,
         "PUT",
@@ -293,11 +298,11 @@ async fn v2_backend_end_to_end_system_flow_and_security_boundaries() {
         "/tasks",
         Some(OWNER_A),
         &[],
-        Some(json!({"title": "E2E Plane Card", "description": "desc"})),
+        Some(json!({"title": "E2E Task Card", "description": "desc"})),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{task_res}");
-    assert_eq!(plane_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(tasks_hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
