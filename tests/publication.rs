@@ -1004,3 +1004,138 @@ async fn study_source_links_published_typed_post_and_hides_when_source_unpublish
         1
     );
 }
+
+#[tokio::test]
+async fn public_task_card_renders_only_when_explicitly_shared_and_reverts_when_revoked() {
+    use annotations_api::dal::tasks_api::HttpTasksApi;
+    use axum::{
+        Json, Router, extract::Path as AxumPath, http::StatusCode as AxumStatus, routing::get,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let share_active = Arc::new(AtomicBool::new(true));
+    let share_flag = share_active.clone();
+
+    let mock_tasks_api = Router::new().route(
+        "/public/tasks/{share_id}",
+        get(move |AxumPath(share_id): AxumPath<String>| {
+            let active = share_flag.clone();
+            async move {
+                if share_id == "share-public-1" && active.load(Ordering::SeqCst) {
+                    (
+                        AxumStatus::OK,
+                        Json(json!({
+                            "message": { "code": "public_task_retrieved", "text": "ok" },
+                            "data": {
+                                "public_task": {
+                                    "public_share_id": "share-public-1",
+                                    "title": "Published Checklist Item",
+                                    "status": "in_progress",
+                                    "updated_at": "2026-12-26T00:00:00Z",
+                                    "due_date": "2027-02-15"
+                                }
+                            }
+                        })),
+                    )
+                } else {
+                    (
+                        AxumStatus::NOT_FOUND,
+                        Json(json!({
+                            "message": { "code": "not_found", "text": "not found" },
+                            "data": null
+                        })),
+                    )
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, mock_tasks_api).await.unwrap() });
+
+    let (mut store, _) = setup().await;
+    store.tasks_api = HttpTasksApi::client(
+        format!("http://{addr}"),
+        "test-app-key".into(),
+        store.http.clone(),
+    );
+    let router = presentation::router(App {
+        store: store.clone(),
+    });
+
+    let note_doc = json!({
+        "blocks": [
+            {"id": "p1", "kind": "paragraph", "spans": [{"text": "Task cards check"}]},
+            {"id": "priv1", "kind": "task_card", "task_id": "task-priv"},
+            {"id": "pub1", "kind": "task_card", "task_id": "task-pub", "public_share_id": "share-public-1"}
+        ]
+    });
+    let created = call(
+        &router,
+        "POST",
+        "/notes",
+        Some(A),
+        None,
+        Some(json!({
+            "client_note_id": "public-task-cards",
+            "main_representation": "typed",
+            "metadata": {"title": "Public Cards Note", "tags": []},
+            "representations": {"typed": {"document": note_doc}}
+        })),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let note_id = created.body["note_id"].as_str().unwrap().to_string();
+    let rev_id = created.body["revisions"][0]["revision_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let p = publish(&router, &note_id, "0", json!({"typed": rev_id})).await;
+    assert_eq!(p.status, StatusCode::OK, "{}", p.body);
+
+    // 1) Active public share renders safe minimal projection; private task stays restricted.
+    let public = publication::public_note(&store, &note_id, None)
+        .await
+        .unwrap();
+    let blocks = &public["representations"][0]["document"]["blocks"];
+    assert_eq!(
+        blocks[1],
+        json!({"id": "priv1", "kind": "task_card", "task_id": "task-priv", "restricted": true})
+    );
+    assert_eq!(
+        blocks[2],
+        json!({
+            "id": "pub1",
+            "kind": "task_card",
+            "task_id": "task-pub",
+            "public_share_id": "share-public-1",
+            "title": "Published Checklist Item",
+            "status": "in_progress",
+            "due_date": "2027-02-15",
+            "restricted": false
+        })
+    );
+
+    // 2) Revoked public task (404 from tasks_api) reverts immediately to restricted placeholder.
+    share_active.store(false, Ordering::SeqCst);
+    let revoked_public = publication::public_note(&store, &note_id, None)
+        .await
+        .unwrap();
+    let revoked_blocks = &revoked_public["representations"][0]["document"]["blocks"];
+    assert_eq!(
+        revoked_blocks[2],
+        json!({"id": "pub1", "kind": "task_card", "task_id": "task-pub", "restricted": true})
+    );
+    assert!(
+        !revoked_public
+            .to_string()
+            .contains("Published Checklist Item")
+    );
+    assert!(!revoked_public.to_string().contains("share-public-1"));
+
+    server.abort();
+}
