@@ -660,6 +660,17 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
         store: store.clone(),
     });
 
+    // 0. Unauthenticated requests return canonical Rule 28 Option 2 error envelopes
+    let (st, unauth) = call(&router, "GET", "/tasks/drafts", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{unauth}");
+    assert_eq!(unauth["message"]["code"], "identity_required");
+    assert!(
+        unauth["message"]["text"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(unauth["data"], Value::Null);
+
     // 1. Capability gate blocks complex modes (milestone / workspace) with 403 before Cortex call
     for blocked_kind in ["milestone", "workspace"] {
         let (st, err) = call(
@@ -673,8 +684,14 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
             })),
         )
         .await;
-        assert_eq!(st, StatusCode::FORBIDDEN);
-        assert_eq!(err["code"], "complex_draft_generation_disabled");
+        assert_eq!(st, StatusCode::FORBIDDEN, "{err}");
+        assert_eq!(err["message"]["code"], "complex_draft_generation_disabled");
+        assert!(
+            err["message"]["text"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert_eq!(err["data"], Value::Null);
     }
     assert_eq!(cortex_state.chats_calls.load(Ordering::SeqCst), 0);
 
@@ -691,7 +708,9 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{split_resp}");
-    let draft1 = &split_resp["draft"];
+    assert_eq!(split_resp["message"]["code"], "draft_created");
+    assert_eq!(split_resp["message"]["text"], "AI task draft created.");
+    let draft1 = &split_resp["data"]["draft"];
     assert_eq!(draft1["model_id"], "cortex-t0");
     assert_eq!(draft1["source_note_id"], "note-alpha");
     assert_eq!(draft1["items"].as_array().unwrap().len(), 2);
@@ -711,7 +730,9 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{merge_resp}");
-    let draft2 = &merge_resp["draft"];
+    assert_eq!(merge_resp["message"]["code"], "draft_created");
+    assert_eq!(merge_resp["message"]["text"], "AI task draft created.");
+    let draft2 = &merge_resp["data"]["draft"];
     assert_eq!(draft2["items"].as_array().unwrap().len(), 1);
     assert_eq!(draft2["items"][0]["title"], "Prepare quarterly tax audit");
     assert_eq!(draft2["items"][0]["suggested_start_date"], "2027-02-03");
@@ -723,10 +744,42 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
     assert_eq!(cortex_reqs.len(), 2);
     assert!(cortex_reqs.iter().all(|r| r["model"] == "cortex-t0"));
 
-    // 4. Synchronized draft review, edit, apply, and discard pass-through
+    // 4. Synchronized draft list, detail, edit, apply, and discard pass-through
     let (st, listed) = call(&router, "GET", "/tasks/drafts", Some(USER_A), None).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(listed["drafts"].as_array().unwrap().len(), 2);
+    assert_eq!(st, StatusCode::OK, "{listed}");
+    assert_eq!(listed["message"]["code"], "drafts_listed");
+    assert_eq!(listed["message"]["text"], "AI task drafts retrieved.");
+    assert_eq!(listed["data"]["drafts"].as_array().unwrap().len(), 2);
+
+    let (st, fetched) = call(
+        &router,
+        "GET",
+        &format!("/tasks/drafts/{draft1_id}"),
+        Some(USER_A),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["message"]["code"], "draft_retrieved");
+    assert_eq!(fetched["message"]["text"], "AI task draft retrieved.");
+    assert_eq!(fetched["data"]["draft"]["id"], draft1_id);
+
+    let (st, missing) = call(
+        &router,
+        "GET",
+        "/tasks/drafts/draft-does-not-exist",
+        Some(USER_A),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{missing}");
+    assert_eq!(missing["message"]["code"], "not_found");
+    assert!(
+        missing["message"]["text"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(missing["data"], Value::Null);
 
     let (st, edited) = call(
         &router,
@@ -736,8 +789,10 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
         Some(json!({ "items": [{ "title": "Buy oat milk" }] })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(edited["draft"]["items"][0]["title"], "Buy oat milk");
+    assert_eq!(st, StatusCode::OK, "{edited}");
+    assert_eq!(edited["message"]["code"], "draft_updated");
+    assert_eq!(edited["message"]["text"], "AI task draft updated.");
+    assert_eq!(edited["data"]["draft"]["items"][0]["title"], "Buy oat milk");
 
     let (st, applied) = call(
         &router,
@@ -747,10 +802,12 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
         Some(json!({})),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(applied["draft"]["status"], "applied");
+    assert_eq!(st, StatusCode::OK, "{applied}");
+    assert_eq!(applied["message"]["code"], "draft_applied");
+    assert_eq!(applied["message"]["text"], "AI task draft applied.");
+    assert_eq!(applied["data"]["draft"]["status"], "applied");
     assert!(
-        applied["workspace_id"]
+        applied["data"]["workspace_id"]
             .as_str()
             .is_some_and(|s| !s.is_empty())
     );
@@ -763,8 +820,10 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(discarded["draft"]["status"], "discarded");
+    assert_eq!(st, StatusCode::OK, "{discarded}");
+    assert_eq!(discarded["message"]["code"], "draft_discarded");
+    assert_eq!(discarded["message"]["text"], "AI task draft discarded.");
+    assert_eq!(discarded["data"]["draft"]["status"], "discarded");
 
     t_server.abort();
     c_server.abort();
