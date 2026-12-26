@@ -7,9 +7,9 @@ pub mod execution;
 pub mod files;
 pub mod links;
 pub mod models;
-pub mod plane;
 pub mod reports;
 pub mod rooms;
+pub mod tasks_api;
 pub mod training;
 pub mod transcriptions;
 pub mod transfers;
@@ -63,8 +63,10 @@ pub struct Store {
     pub training_limits: training::FeedbackLimiter,
     /// Optional Cortex API client. Disabled by default when CORTEX_URL is empty.
     pub cortex: Arc<dyn cortex::CortexClient>,
-    /// Optional Plane Slim client for task cards. Disabled when PLANE_URL is empty.
-    pub plane: Arc<dyn plane::PlaneClient>,
+    /// Optional Tasks v2 backend client for task cards, public cards, and AI drafts.
+    pub tasks_api: Arc<dyn tasks_api::TasksApiClient>,
+    /// Feature flag permitting complex AI draft modes when explicitly enabled.
+    pub allow_complex_ai_drafts: bool,
     /// Central gateway waitlist client. Disabled when GATEWAY_URL is empty.
     pub waitlist: Arc<dyn waitlist::WaitlistClient>,
     /// Optional Certifications client for prepared study handoff.
@@ -105,12 +107,12 @@ impl Store {
             files: files::Files::new(settings.clone())?,
             training_limits: training::FeedbackLimiter::new(redis),
             cortex: cortex::HttpCortex::client(settings.cortex_url, http.clone()),
-            plane: plane::HttpPlane::client(
-                settings.plane_url,
-                settings.plane_api_key,
-                settings.plane_workspace,
+            tasks_api: tasks_api::HttpTasksApi::client(
+                settings.tasks_api_url,
+                settings.tasks_api_app_key,
                 http.clone(),
             ),
+            allow_complex_ai_drafts: settings.allow_complex_ai_drafts,
             waitlist: waitlist::HttpWaitlist::from_settings(&settings.gateway_url),
             certifications: certifications::HttpCertifications::client(
                 settings.certifications_url,
@@ -154,7 +156,8 @@ impl Store {
             files: files::Files::fixture(),
             training_limits: training::FeedbackLimiter::fixture(),
             cortex: Arc::new(cortex::DisabledCortex),
-            plane: Arc::new(plane::DisabledPlane),
+            tasks_api: Arc::new(tasks_api::DisabledTasksApi),
+            allow_complex_ai_drafts: false,
             waitlist: Arc::new(waitlist::DisabledWaitlist),
             certifications: Arc::new(certifications::DisabledCertifications),
             reports: Arc::new(reports::DisabledReports),

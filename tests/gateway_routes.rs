@@ -189,6 +189,12 @@ const V2_ROUTES: &[(&str, &str, Access)] = &[
     ("DELETE", "/content_jobs/{job_id}/inputs", Access::Session),
     ("GET", "/tasks", Access::Session),
     ("POST", "/tasks", Access::Session),
+    ("POST", "/tasks/ai-extract", Access::Session),
+    ("GET", "/tasks/drafts", Access::Session),
+    ("GET", "/tasks/drafts/{draft_id}", Access::Session),
+    ("PATCH", "/tasks/drafts/{draft_id}", Access::Session),
+    ("POST", "/tasks/drafts/{draft_id}/apply", Access::Session),
+    ("POST", "/tasks/drafts/{draft_id}/discard", Access::Session),
     ("GET", "/tasks/{task_id}", Access::Session),
     ("PATCH", "/tasks/{task_id}", Access::Session),
     ("DELETE", "/tasks/{task_id}", Access::Session),
@@ -262,6 +268,7 @@ fn sample_path(pattern: &str) -> String {
         .replace("{run_id}", "run-1")
         .replace("{job_id}", "job-1")
         .replace("{task_id}", "task-1")
+        .replace("{draft_id}", "draft-1")
         .replace("{code}", "room-1")
         .replace("{id}", "item-1")
         .replace("{key}", "key-1")

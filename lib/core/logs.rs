@@ -30,6 +30,8 @@ impl Redactor {
             settings.couch_url.clone(),
             settings.couch_password.clone(),
             settings.fsm_key.clone(),
+            settings.tasks_api_app_key.clone(),
+            settings.certifications_service_key.clone(),
         ];
         secrets.retain(|value| value.len() >= 3);
         secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));

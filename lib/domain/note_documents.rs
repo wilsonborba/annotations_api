@@ -708,8 +708,12 @@ impl Ctx<'_> {
                 Ok(())
             }
             "task_card" => {
-                item.allow_with(base, &["task_id"])?;
-                reference(item, "task_id")
+                item.allow_with(base, &["task_id", "public_share_id"])?;
+                reference(item, "task_id")?;
+                if item.opt("public_share_id").is_some() {
+                    reference(item, "public_share_id")?;
+                }
+                Ok(())
             }
             "quiz_card" => {
                 item.allow_with(base, &["study_id", "quiz_id"])?;

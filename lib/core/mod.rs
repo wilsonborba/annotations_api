@@ -258,16 +258,16 @@ pub struct Settings {
     pub upload_staging_dir: String,
     /// Optional Cortex API base URL. Empty leaves Cortex content jobs off.
     pub cortex_url: String,
-    /// Optional Plane Slim LAN base URL. Empty disables task card routes.
-    pub plane_url: String,
+    /// Optional Tasks v2 backend base URL. Empty disables task card routes.
+    pub tasks_api_url: String,
+    /// Server-held Tasks API registered service bearer key (`TASKS_API_APP_KEY`). Never exposed to clients or logs.
+    pub tasks_api_app_key: String,
+    /// Feature flag permitting non-simple AI draft generation (disabled by default per T2.12).
+    pub allow_complex_ai_drafts: bool,
     /// Optional central gateway base URL for waitlist forwarding.
     pub gateway_url: String,
     /// Optional Reports backend base URL for owner item verification & cascade delete.
     pub reports_url: String,
-    /// Server-held Plane Slim API key. Never exposed to clients or logs.
-    pub plane_api_key: String,
-    /// Optional Plane Slim workspace slug.
-    pub plane_workspace: String,
     /// Optional Certifications backend base URL for prepared study handoff.
     pub certifications_url: String,
     /// Server-held Certifications service key (`CERTIFICATIONS_SERVICE_KEY`). Never exposed to clients.
@@ -299,11 +299,13 @@ impl Settings {
             fsm_key: env("FSM_API_KEY", ""),
             upload_staging_dir: env("UPLOAD_STAGING_DIR", ""),
             cortex_url: env("CORTEX_URL", ""),
-            plane_url: env("PLANE_URL", ""),
+            tasks_api_url: env("TASKS_API_URL", ""),
+            tasks_api_app_key: env("TASKS_API_APP_KEY", ""),
+            allow_complex_ai_drafts: env("ALLOW_COMPLEX_AI_DRAFTS", "false")
+                .parse()
+                .unwrap_or(false),
             gateway_url: env("GATEWAY_URL", ""),
             reports_url: env("REPORTS_URL", ""),
-            plane_api_key: env("PLANE_API_KEY", ""),
-            plane_workspace: env("PLANE_WORKSPACE", "asodya"),
             certifications_url: env("CERTIFICATIONS_URL", ""),
             certifications_service_key: env("CERTIFICATIONS_SERVICE_KEY", ""),
             ort_dylib_path: env(
