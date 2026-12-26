@@ -6,12 +6,15 @@ use crate::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{
+        DefaultBodyLimit, Path, Query, State,
+        rejection::{BytesRejection, PathRejection, QueryRejection},
+    },
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -96,63 +99,212 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn draft_reply(status: StatusCode, code: &str, text: &str, data: Value) -> Response {
+    (
+        status,
+        Json(json!({
+            "message": { "code": code, "text": text },
+            "data": data,
+        })),
+    )
+        .into_response()
+}
+
+fn draft_error(error: NoteError) -> Response {
+    let mut message = json!({
+        "code": error.code,
+        "text": error.message,
+    });
+    if let Some(revision) = error.current_revision {
+        message["details"] = json!({ "current_revision": revision });
+    }
+    (
+        error.status,
+        Json(json!({
+            "message": message,
+            "data": Value::Null,
+        })),
+    )
+        .into_response()
+}
+
+fn draft_response(
+    status: StatusCode,
+    code: &str,
+    text: &str,
+    result: Result<Value, NoteError>,
+) -> Response {
+    match result {
+        Ok(data) => draft_reply(status, code, text, data),
+        Err(error) => draft_error(error),
+    }
+}
+
+fn read_bytes(body: Result<Bytes, BytesRejection>) -> Result<Bytes, NoteError> {
+    body.map_err(|error| {
+        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            NoteError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request_too_large",
+                "The request body is larger than allowed.",
+            )
+        } else {
+            NoteError::new(
+                error.status(),
+                "invalid_body",
+                "The request body could not be read.",
+            )
+        }
+    })
+}
+
+fn read_path(path: Result<Path<String>, PathRejection>) -> Result<String, NoteError> {
+    path.map(|Path(value)| value).map_err(|_| {
+        NoteError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_path",
+            "The path parameter is not valid.",
+        )
+    })
+}
+
 async fn ai_extract(
     State(app): State<App>,
-    Owner(owner): Owner,
-    body: Bytes,
-) -> Result<Response, NoteError> {
-    let draft = task_cards::ai_extract(&app.store, &owner, &body).await?;
-    Ok((StatusCode::CREATED, Json(draft)).into_response())
+    owner: Result<Owner, NoteError>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Owner(owner) = match owner {
+        Ok(owner) => owner,
+        Err(error) => return draft_error(error),
+    };
+    let body = match read_bytes(body) {
+        Ok(body) => body,
+        Err(error) => return draft_error(error),
+    };
+    draft_response(
+        StatusCode::CREATED,
+        "draft_created",
+        "AI task draft created.",
+        task_cards::ai_extract(&app.store, &owner, &body).await,
+    )
 }
 
 async fn list_drafts(
     State(app): State<App>,
-    Owner(owner): Owner,
-    Query(p): Query<DraftListParams>,
-) -> Result<Json<Value>, NoteError> {
-    Ok(Json(
-        task_cards::list_drafts(&app.store, &owner, p.status.as_deref()).await?,
-    ))
+    owner: Result<Owner, NoteError>,
+    query: Result<Query<DraftListParams>, QueryRejection>,
+) -> Response {
+    let Owner(owner) = match owner {
+        Ok(owner) => owner,
+        Err(error) => return draft_error(error),
+    };
+    let Query(p) = match query {
+        Ok(query) => query,
+        Err(_) => {
+            return draft_error(NoteError::invalid(
+                "invalid_query",
+                "Query parameters are invalid.",
+            ));
+        }
+    };
+    draft_response(
+        StatusCode::OK,
+        "drafts_listed",
+        "AI task drafts retrieved.",
+        task_cards::list_drafts(&app.store, &owner, p.status.as_deref()).await,
+    )
 }
 
 async fn get_draft(
     State(app): State<App>,
-    Owner(owner): Owner,
-    Path(draft_id): Path<String>,
-) -> Result<Json<Value>, NoteError> {
-    Ok(Json(
-        task_cards::get_draft(&app.store, &owner, &draft_id).await?,
-    ))
+    owner: Result<Owner, NoteError>,
+    draft_id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Owner(owner) = match owner {
+        Ok(owner) => owner,
+        Err(error) => return draft_error(error),
+    };
+    let draft_id = match read_path(draft_id) {
+        Ok(draft_id) => draft_id,
+        Err(error) => return draft_error(error),
+    };
+    draft_response(
+        StatusCode::OK,
+        "draft_retrieved",
+        "AI task draft retrieved.",
+        task_cards::get_draft(&app.store, &owner, &draft_id).await,
+    )
 }
 
 async fn update_draft(
     State(app): State<App>,
-    Owner(owner): Owner,
-    Path(draft_id): Path<String>,
-    body: Bytes,
-) -> Result<Json<Value>, NoteError> {
-    Ok(Json(
-        task_cards::update_draft(&app.store, &owner, &draft_id, &body).await?,
-    ))
+    owner: Result<Owner, NoteError>,
+    draft_id: Result<Path<String>, PathRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Owner(owner) = match owner {
+        Ok(owner) => owner,
+        Err(error) => return draft_error(error),
+    };
+    let draft_id = match read_path(draft_id) {
+        Ok(draft_id) => draft_id,
+        Err(error) => return draft_error(error),
+    };
+    let body = match read_bytes(body) {
+        Ok(body) => body,
+        Err(error) => return draft_error(error),
+    };
+    draft_response(
+        StatusCode::OK,
+        "draft_updated",
+        "AI task draft updated.",
+        task_cards::update_draft(&app.store, &owner, &draft_id, &body).await,
+    )
 }
 
 async fn apply_draft(
     State(app): State<App>,
-    Owner(owner): Owner,
-    Path(draft_id): Path<String>,
-    body: Bytes,
-) -> Result<Json<Value>, NoteError> {
-    Ok(Json(
-        task_cards::apply_draft(&app.store, &owner, &draft_id, &body).await?,
-    ))
+    owner: Result<Owner, NoteError>,
+    draft_id: Result<Path<String>, PathRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Owner(owner) = match owner {
+        Ok(owner) => owner,
+        Err(error) => return draft_error(error),
+    };
+    let draft_id = match read_path(draft_id) {
+        Ok(draft_id) => draft_id,
+        Err(error) => return draft_error(error),
+    };
+    let body = match read_bytes(body) {
+        Ok(body) => body,
+        Err(error) => return draft_error(error),
+    };
+    draft_response(
+        StatusCode::OK,
+        "draft_applied",
+        "AI task draft applied.",
+        task_cards::apply_draft(&app.store, &owner, &draft_id, &body).await,
+    )
 }
 
 async fn discard_draft(
     State(app): State<App>,
-    Owner(owner): Owner,
-    Path(draft_id): Path<String>,
-) -> Result<Json<Value>, NoteError> {
-    Ok(Json(
-        task_cards::discard_draft(&app.store, &owner, &draft_id).await?,
-    ))
+    owner: Result<Owner, NoteError>,
+    draft_id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Owner(owner) = match owner {
+        Ok(owner) => owner,
+        Err(error) => return draft_error(error),
+    };
+    let draft_id = match read_path(draft_id) {
+        Ok(draft_id) => draft_id,
+        Err(error) => return draft_error(error),
+    };
+    draft_response(
+        StatusCode::OK,
+        "draft_discarded",
+        "AI task draft discarded.",
+        task_cards::discard_draft(&app.store, &owner, &draft_id).await,
+    )
 }
