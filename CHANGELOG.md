@@ -1,3 +1,13 @@
+## [2.14.0] - 2026-12-26
+
+### Features
+
+- *(tasks)* Migrate task cards to tasks_api, support public task cards, and add cortex-t0 AI drafts ([`666033e`](https://github.com/wilsonborba/annotations_api/commit/666033ee4b16088eb8f5e2413f32760412f6a8f4))
+
+### Bug Fixes
+
+- *(tasks)* Wrap ai-extract and draft routes in option 2 envelopes ([`abcaab3`](https://github.com/wilsonborba/annotations_api/commit/abcaab34dd3c0471faed7e141a1dd62edd2bcb81))
+
 ## 2.13.0
 
 - Serve the verified macOS drag-to-Applications disk image beside the existing ZIP downloads.
