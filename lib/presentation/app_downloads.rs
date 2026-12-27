@@ -478,27 +478,28 @@ async fn macos_installer_asset(app: &App) -> Result<Option<GithubAssetMeta>, Not
     if configured.is_empty() {
         return Ok(None);
     }
-    let Some(active) = app_releases::get_active(&app.store, ReleasePlatform::Macos).await? else {
-        return Ok(None);
-    };
-    let api_url = configured
-        .strip_suffix("/latest")
-        .map(|root| format!("{root}/tags/v{}", active.version))
-        .unwrap_or_else(|| configured.to_owned());
-    let assets = github_assets(&api_url).await?;
-    // A companion installer is published for the same verified active ZIP release.
-    if !assets.iter().any(|asset| {
-        !asset.installer
-            && asset.platform == ReleasePlatform::Macos
-            && asset.version == active.version
-            && asset.sha256 == active.sha256
-            && asset.size_bytes == active.size_bytes
-    }) {
-        return Ok(None);
+    if let Some(active) = app_releases::get_active(&app.store, ReleasePlatform::Macos).await? {
+        let api_url = configured
+            .strip_suffix("/latest")
+            .map(|root| format!("{root}/tags/v{}", active.version))
+            .unwrap_or_else(|| configured.to_owned());
+        let assets = github_assets(&api_url).await?;
+        // A companion installer is published for the same verified active ZIP release.
+        if !assets.iter().any(|asset| {
+            !asset.installer
+                && asset.platform == ReleasePlatform::Macos
+                && asset.version == active.version
+                && asset.sha256 == active.sha256
+                && asset.size_bytes == active.size_bytes
+        }) {
+            return Ok(None);
+        }
+        return Ok(assets
+            .into_iter()
+            .find(|asset| asset.installer && asset.version == active.version));
     }
-    Ok(assets
-        .into_iter()
-        .find(|asset| asset.installer && asset.version == active.version))
+    let assets = github_assets(configured).await?;
+    Ok(assets.into_iter().find(|asset| asset.installer))
 }
 
 async fn macos_installer_metadata(State(app): State<App>) -> Result<Json<Availability>, NoteError> {
