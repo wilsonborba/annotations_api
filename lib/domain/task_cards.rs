@@ -350,22 +350,47 @@ fn extract_json_payload(raw_text: &str) -> R<Value> {
     } else {
         trimmed
     };
-    serde_json::from_str::<Value>(stripped).map_err(|_| {
-        NoteError::invalid(
-            "invalid_ai_output",
-            "AI extractor did not return valid JSON task items",
-        )
-    })
+    if let Ok(val) = serde_json::from_str::<Value>(stripped) {
+        return Ok(val);
+    }
+    if let (Some(start), Some(end)) = (stripped.find('{'), stripped.rfind('}'))
+        && start < end
+        && let Ok(val) = serde_json::from_str::<Value>(&stripped[start..=end])
+    {
+        return Ok(val);
+    }
+    Err(NoteError::invalid(
+        "invalid_ai_output",
+        "AI extractor did not return valid JSON task items",
+    ))
+}
+
+fn unix_days_to_iso_date(mut z: i64) -> String {
+    z += 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 fn build_cortex_prompt(selection_text: &str) -> String {
+    // Use UTC+7 (Bangkok/ICT) reference date so relative dates ("tomorrow", "next Monday") resolve accurately.
+    let today_ict = unix_days_to_iso_date((crate::core::now() + 7 * 3600).div_euclid(86_400));
     format!(
         "Extract actionable simple tasks from the selected note text.\n\
+         Today's date is {today_ict} (UTC+7).\n\
          Rules:\n\
          1. Return ONLY a JSON object with shape {{\"items\":[{{\"title\":\"...\",\"description\":null,\"suggested_start_date\":null,\"suggested_due_date\":null}}]}}.\n\
          2. Semantically split or merge as appropriate: one line containing distinct actions may yield multiple task objects, and a multi-sentence block describing one coherent action should merge into a single task with a concise title and helpful description.\n\
-         3. Keep dates strictly in YYYY-MM-DD format or null.\n\
-         4. Output valid JSON only without markdown prose.\n\n\
+         3. Keep dates strictly in YYYY-MM-DD format relative to {today_ict}, or null when no date is implied.\n\
+         4. Keep task titles and descriptions in the same language as the selected text.\n\
+         5. Output valid JSON only without markdown prose.\n\n\
          Selected text:\n{selection_text}"
     )
 }

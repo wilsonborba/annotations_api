@@ -202,7 +202,7 @@ impl HttpCortex {
             "stream": true
         });
         if let Some(model) = model_id {
-            payload["model"] = json!(model);
+            payload["model_id"] = json!(model);
         }
         let response = self
             .http
