@@ -549,8 +549,9 @@ fn attach_download_headers(response: &mut Response, filename: &str, sha256: &str
         if let Ok(etag) = HeaderValue::from_str(&format!("\"{sha256}\"")) {
             response_headers.insert(header::ETAG, etag);
         }
+        let ascii_name = filename.replace(['"', '\\', '\r', '\n'], "_");
         let disposition = format!(
-            "attachment; filename*=UTF-8''{}",
+            "attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{}",
             url::form_urlencoded::byte_serialize(filename.as_bytes())
                 .collect::<String>()
                 .replace('+', "%20")
@@ -591,7 +592,11 @@ async fn stream_github_asset(
         },
         parsed,
     );
-    if let Some(range) = headers.get(header::RANGE) {
+    let expected_etag = format!("\"{}\"", gh.sha256);
+    let if_range_matches = headers
+        .get(header::IF_RANGE)
+        .is_none_or(|v| v.as_bytes() == expected_etag.as_bytes());
+    if if_range_matches && let Some(range) = headers.get(header::RANGE) {
         req = req.header(header::RANGE, range);
     }
     let upstream = req
