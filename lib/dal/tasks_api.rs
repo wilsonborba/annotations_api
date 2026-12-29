@@ -108,6 +108,10 @@ pub trait TasksApiClient: Send + Sync {
         owner: &'a str,
         draft_id: &'a str,
     ) -> BoxFuture<'a, Result<Value>>;
+    /// Fetch the authenticated user's read-only closed AI catalog (`GET /drafts/catalog`).
+    fn get_ai_catalog<'a>(&'a self, _owner: &'a str) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(async { Ok(json!({})) })
+    }
 }
 
 pub fn disabled() -> Error {
@@ -601,6 +605,20 @@ impl TasksApiClient for HttpTasksApi {
             let resp = self
                 .http
                 .post(format!("{}/drafts/{draft_id}/discard", self.base_url))
+                .header("authorization", self.bearer())
+                .header("x-uuid", owner)
+                .send()
+                .await
+                .map_err(|_| disabled())?;
+            self.read_json(resp).await
+        })
+    }
+
+    fn get_ai_catalog<'a>(&'a self, owner: &'a str) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            let resp = self
+                .http
+                .get(format!("{}/drafts/catalog", self.base_url))
                 .header("authorization", self.bearer())
                 .header("x-uuid", owner)
                 .send()
