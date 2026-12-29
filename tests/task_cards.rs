@@ -739,10 +739,10 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
     assert_eq!(draft2["items"][0]["suggested_due_date"], "2027-02-10");
     let draft2_id = draft2["id"].as_str().unwrap().to_owned();
 
-    // Verify Cortex always received explicit model = "cortex-t0"
+    // Verify Cortex always received explicit model_id = "cortex-t0"
     let cortex_reqs = cortex_state.requests.lock().unwrap().clone();
     assert_eq!(cortex_reqs.len(), 2);
-    assert!(cortex_reqs.iter().all(|r| r["model"] == "cortex-t0"));
+    assert!(cortex_reqs.iter().all(|r| r["model_id"] == "cortex-t0"));
 
     // 4. Synchronized draft list, detail, edit, apply, and discard pass-through
     let (st, listed) = call(&router, "GET", "/tasks/drafts", Some(USER_A), None).await;
@@ -827,4 +827,42 @@ async fn cortex_t0_semantic_extraction_capability_gate_and_draft_sync_lifecycle(
 
     t_server.abort();
     c_server.abort();
+}
+
+#[tokio::test]
+async fn ensure_owner_workspace_matches_hyphenated_uuid_without_duplicating() {
+    let tasks_state = Arc::new(MockTasksBackendState::default());
+    let hyphenless = "2117f5d504ce4d75ab516f313b81bdda";
+    let hyphenated = "2117f5d5-04ce-4d75-ab51-6f313b81bdda";
+    tasks_state.workspaces.lock().unwrap().push(json!({
+        "id": "ws-existing-canonical",
+        "slug": format!("annotations-{hyphenless}"),
+        "name": "Annotations",
+        "kind": "team",
+        "owner_app_id": "annotations",
+        "owner_user_uuid_id": hyphenated
+    }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_router = mock_tasks_router(tasks_state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, mock_router).await.unwrap() });
+
+    let client = HttpTasksApi::client(
+        format!("http://{addr}"),
+        TEST_TASKS_APP_KEY.into(),
+        reqwest::Client::new(),
+    );
+    let resolved = client
+        .ensure_owner_workspace(hyphenless)
+        .await
+        .expect("should resolve canonical workspace");
+    assert_eq!(resolved, "ws-existing-canonical");
+    assert_eq!(
+        tasks_state.workspaces.lock().unwrap().len(),
+        1,
+        "must not create duplicate Annotations workspace when UUID hyphenation differs"
+    );
+
+    server.abort();
 }

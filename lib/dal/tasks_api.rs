@@ -278,6 +278,20 @@ fn parse_record(v: &Value) -> Result<TasksRecord> {
     serde_json::from_value::<TasksRecord>(v.clone()).map_err(|_| disabled())
 }
 
+fn canonical_owner_key(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn uuids_match(a: &str, b: &str) -> bool {
+    let na = canonical_owner_key(a);
+    let nb = canonical_owner_key(b);
+    !na.is_empty() && na == nb
+}
+
 impl TasksApiClient for HttpTasksApi {
     fn is_configured(&self) -> bool {
         true
@@ -285,7 +299,14 @@ impl TasksApiClient for HttpTasksApi {
 
     fn ensure_owner_workspace<'a>(&'a self, owner: &'a str) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            if let Some(cached) = self.workspaces_by_owner.lock().unwrap().get(owner).cloned() {
+            let cache_key = canonical_owner_key(owner);
+            if let Some(cached) = self
+                .workspaces_by_owner
+                .lock()
+                .unwrap()
+                .get(&cache_key)
+                .cloned()
+            {
                 return Ok(cached);
             }
 
@@ -300,15 +321,28 @@ impl TasksApiClient for HttpTasksApi {
             let data = self.read_json(resp).await?;
             let list = data["workspaces"].as_array().cloned().unwrap_or_default();
 
-            let owner_team = list.iter().find(|ws| {
+            let canonical_slug = format!("annotations-{cache_key}");
+            let owner_canonical = list.iter().find(|ws| {
                 ws["owner_app_id"] == "annotations"
-                    && ws["kind"] == "team"
-                    && ws["owner_user_uuid_id"].as_str() == Some(owner)
+                    && ws["slug"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&canonical_slug))
+            });
+            let owner_team = owner_canonical.or_else(|| {
+                list.iter().find(|ws| {
+                    ws["owner_app_id"] == "annotations"
+                        && ws["kind"] == "team"
+                        && ws["owner_user_uuid_id"]
+                            .as_str()
+                            .is_some_and(|u| uuids_match(u, owner))
+                })
             });
             let selected = owner_team.or_else(|| {
                 list.iter().find(|ws| {
                     ws["owner_app_id"] == "annotations"
-                        && ws["owner_user_uuid_id"].as_str() == Some(owner)
+                        && ws["owner_user_uuid_id"]
+                            .as_str()
+                            .is_some_and(|u| uuids_match(u, owner))
                 })
             });
             let ws_id = if let Some(ws) = selected {
@@ -338,7 +372,7 @@ impl TasksApiClient for HttpTasksApi {
             self.workspaces_by_owner
                 .lock()
                 .unwrap()
-                .insert(owner.to_owned(), ws_id.clone());
+                .insert(cache_key, ws_id.clone());
             Ok(ws_id)
         })
     }
