@@ -144,6 +144,15 @@ pub trait CortexClient: Send + Sync {
         Box::pin(async { Ok(()) })
     }
     fn delete_chat<'a>(&'a self, owner: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>>;
+    /// Compute semantic embeddings via Cortex -> Hippocampus (AS3.AI.SEMANTIC.TOPOLOGY.01).
+    fn embed_texts<'a>(
+        &'a self,
+        _owner: &'a str,
+        _texts: Vec<String>,
+        _mode: &'static str,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f64>>>> {
+        Box::pin(async { Err(disabled()) })
+    }
 }
 
 pub struct DisabledCortex;
@@ -363,6 +372,44 @@ fn parse_output(body: &Value) -> Result<CortexOutput> {
 impl CortexClient for HttpCortex {
     fn is_configured(&self) -> bool {
         true
+    }
+    fn embed_texts<'a>(
+        &'a self,
+        owner: &'a str,
+        texts: Vec<String>,
+        mode: &'static str,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f64>>>> {
+        Box::pin(async move {
+            if texts.is_empty() {
+                return Ok(Vec::new());
+            }
+            let expected = texts.len();
+            let response = self
+                .http
+                .post(format!("{}/embeddings", self.base_url))
+                .header("x-uuid", owner)
+                .timeout(std::time::Duration::from_secs(20))
+                .json(&json!({
+                    "app_id": "annotations",
+                    "texts": texts,
+                    "mode": mode,
+                }))
+                .send()
+                .await
+                .map_err(|_| Error::unavailable())?;
+            if !response.status().is_success() {
+                return Err(cortex_http_error(response).await);
+            }
+            let body: Value = response.json().await.map_err(|_| Error::unavailable())?;
+            let data = body.get("data").unwrap_or(&body);
+            let vectors: Vec<Vec<f64>> =
+                serde_json::from_value(data["embeddings"].clone())
+                    .map_err(|_| Error::unavailable())?;
+            if vectors.len() != expected {
+                return Err(Error::unavailable());
+            }
+            Ok(vectors)
+        })
     }
     fn transcribe_voice<'a>(
         &'a self,
