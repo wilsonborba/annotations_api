@@ -46,8 +46,22 @@ pub struct VoiceTranscript {
     pub segments: Vec<VoiceSegment>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CortexProgressEvent {
+    Stage {
+        stage: String,
+        status: String,
+        step: Option<String>,
+    },
+    TokenChunk {
+        total_chars: usize,
+    },
+}
+
 pub type AcceptanceObserver =
     Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+
+pub type ProgressObserver = Arc<dyn Fn(CortexProgressEvent) + Send + Sync>;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -81,6 +95,25 @@ pub trait CortexClient: Send + Sync {
         _model_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<StartedChat>> {
         self.start_chat(owner, text, file_ids)
+    }
+    fn start_chat_with_progress<'a>(
+        &'a self,
+        owner: &'a str,
+        text: &'a str,
+        file_ids: Vec<String>,
+        model_id: Option<&'a str>,
+        accepted: Option<AcceptanceObserver>,
+        _progress: Option<ProgressObserver>,
+    ) -> BoxFuture<'a, Result<StartedChat>> {
+        Box::pin(async move {
+            let started = self
+                .start_chat_with_model(owner, text, file_ids, model_id)
+                .await?;
+            if let Some(cb) = accepted {
+                cb(started.session_id.clone(), started.output_id.clone()).await?;
+            }
+            Ok(started)
+        })
     }
     fn start_chat_observed<'a>(
         &'a self,
@@ -188,6 +221,7 @@ impl HttpCortex {
         file_ids: Vec<String>,
         model_id: Option<&str>,
         accepted: Option<AcceptanceObserver>,
+        progress: Option<ProgressObserver>,
     ) -> Result<StartedChat> {
         let mut payload = json!({
             "app_id": "annotations",
@@ -202,7 +236,7 @@ impl HttpCortex {
             "stream": true
         });
         if let Some(model) = model_id {
-            payload["model"] = json!(model);
+            payload["model_id"] = json!(model);
         }
         let response = self
             .http
@@ -221,10 +255,16 @@ impl HttpCortex {
         while let Some(chunk) = stream.next().await {
             let Ok(chunk) = chunk else { break };
             for event in decoder.push(&chunk)? {
-                if let Some((sid, oid)) = decoder.event(&event)?
+                let (accepted_ids, maybe_progress) = decoder.event_with_progress(&event)?;
+                if let Some((sid, oid)) = accepted_ids
                     && let Some(cb) = accepted.as_ref()
                 {
                     cb(sid, oid).await?;
+                }
+                if let Some(ev) = maybe_progress
+                    && let Some(cb) = progress.as_ref()
+                {
+                    cb(ev);
                 }
                 if decoder.terminal {
                     return decoder.finish();
@@ -425,7 +465,21 @@ impl CortexClient for HttpCortex {
         model_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<StartedChat>> {
         Box::pin(async move {
-            self.send_temporary_chat(owner, text, file_ids, model_id, None)
+            self.send_temporary_chat(owner, text, file_ids, model_id, None, None)
+                .await
+        })
+    }
+    fn start_chat_with_progress<'a>(
+        &'a self,
+        owner: &'a str,
+        text: &'a str,
+        file_ids: Vec<String>,
+        model_id: Option<&'a str>,
+        accepted: Option<AcceptanceObserver>,
+        progress: Option<ProgressObserver>,
+    ) -> BoxFuture<'a, Result<StartedChat>> {
+        Box::pin(async move {
+            self.send_temporary_chat(owner, text, file_ids, model_id, accepted, progress)
                 .await
         })
     }
@@ -437,7 +491,7 @@ impl CortexClient for HttpCortex {
         accepted: AcceptanceObserver,
     ) -> BoxFuture<'a, Result<StartedChat>> {
         Box::pin(async move {
-            self.send_temporary_chat(owner, text, file_ids, None, Some(accepted))
+            self.send_temporary_chat(owner, text, file_ids, None, Some(accepted), None)
                 .await
         })
     }
@@ -538,6 +592,7 @@ struct TemporaryStream {
     bytes: Vec<u8>,
     ids: Option<(String, String)>,
     text: String,
+    last_reported_chars: usize,
     terminal: bool,
     failed: bool,
     error_number: Option<u64>,
@@ -568,7 +623,14 @@ impl TemporaryStream {
         }
         Ok(events)
     }
+    #[cfg(test)]
     fn event(&mut self, raw: &str) -> Result<Option<(String, String)>> {
+        Ok(self.event_with_progress(raw)?.0)
+    }
+    fn event_with_progress(
+        &mut self,
+        raw: &str,
+    ) -> Result<(Option<(String, String)>, Option<CortexProgressEvent>)> {
         let mut name = "";
         let mut data = String::new();
         for line in raw.lines() {
@@ -581,23 +643,56 @@ impl TemporaryStream {
             }
         }
         if data.is_empty() {
-            return Ok(None);
+            return Ok((None, None));
         }
         let value: Value = serde_json::from_str(data.trim()).map_err(|_| Error::unavailable())?;
         let d = value.get("data").unwrap_or(&value);
-        if name == "stage" && d["stage"] == "accept" && d["status"] == "started" {
-            let (Some(sid), Some(oid)) = (d["session_id"].as_str(), d["output_id"].as_str()) else {
-                return Ok(None);
+        if name == "stage" {
+            let stage = d["stage"].as_str().unwrap_or("").to_owned();
+            let status = d["status"].as_str().unwrap_or("").to_owned();
+            let step = d["step"].as_str().map(str::to_owned);
+            let progress = if !stage.is_empty() {
+                Some(CortexProgressEvent::Stage {
+                    stage: stage.clone(),
+                    status: status.clone(),
+                    step,
+                })
+            } else {
+                None
             };
-            uuid::Uuid::parse_str(sid).map_err(|_| Error::unavailable())?;
-            uuid::Uuid::parse_str(oid).map_err(|_| Error::unavailable())?;
-            let ids = (sid.to_owned(), oid.to_owned());
-            if self.ids.as_ref().is_some_and(|previous| previous != &ids) {
-                return Err(Error::unavailable());
+            if stage == "accept" && status == "started" {
+                let (Some(sid), Some(oid)) = (d["session_id"].as_str(), d["output_id"].as_str())
+                else {
+                    return Ok((None, progress));
+                };
+                uuid::Uuid::parse_str(sid).map_err(|_| Error::unavailable())?;
+                uuid::Uuid::parse_str(oid).map_err(|_| Error::unavailable())?;
+                let ids = (sid.to_owned(), oid.to_owned());
+                if self.ids.as_ref().is_some_and(|previous| previous != &ids) {
+                    return Err(Error::unavailable());
+                }
+                if self.ids.is_none() {
+                    self.ids = Some(ids.clone());
+                    return Ok((Some(ids), progress));
+                }
             }
-            if self.ids.is_none() {
-                self.ids = Some(ids.clone());
-                return Ok(Some(ids));
+            return Ok((None, progress));
+        } else if name == "step" {
+            let stage = d["stage"].as_str().unwrap_or("").to_owned();
+            let step = d["step"]
+                .as_str()
+                .or_else(|| d["name"].as_str())
+                .map(str::to_owned);
+            let status = d["status"].as_str().unwrap_or("running").to_owned();
+            if step.is_some() || !stage.is_empty() {
+                return Ok((
+                    None,
+                    Some(CortexProgressEvent::Stage {
+                        stage,
+                        status,
+                        step,
+                    }),
+                ));
             }
         } else if name == "token" && self.ids.is_some() {
             if let Some(text) = d["text"].as_str() {
@@ -605,6 +700,11 @@ impl TemporaryStream {
             }
             if self.text.len() > 2_000_000 {
                 return Err(Error::unavailable());
+            }
+            let total_chars = self.text.chars().count();
+            if total_chars == 1 || total_chars.saturating_sub(self.last_reported_chars) >= 24 {
+                self.last_reported_chars = total_chars;
+                return Ok((None, Some(CortexProgressEvent::TokenChunk { total_chars })));
             }
         } else if name == "done" && self.ids.is_some() {
             self.terminal = true;
@@ -616,7 +716,7 @@ impl TemporaryStream {
             }
         }
         // Thinking/tool events are intentionally never retained or displayed.
-        Ok(None)
+        Ok((None, None))
     }
     fn finish(&self) -> Result<StartedChat> {
         let Some((session_id, output_id)) = self.ids.clone() else {

@@ -478,27 +478,28 @@ async fn macos_installer_asset(app: &App) -> Result<Option<GithubAssetMeta>, Not
     if configured.is_empty() {
         return Ok(None);
     }
-    let Some(active) = app_releases::get_active(&app.store, ReleasePlatform::Macos).await? else {
-        return Ok(None);
-    };
-    let api_url = configured
-        .strip_suffix("/latest")
-        .map(|root| format!("{root}/tags/v{}", active.version))
-        .unwrap_or_else(|| configured.to_owned());
-    let assets = github_assets(&api_url).await?;
-    // A companion installer is published for the same verified active ZIP release.
-    if !assets.iter().any(|asset| {
-        !asset.installer
-            && asset.platform == ReleasePlatform::Macos
-            && asset.version == active.version
-            && asset.sha256 == active.sha256
-            && asset.size_bytes == active.size_bytes
-    }) {
-        return Ok(None);
+    if let Some(active) = app_releases::get_active(&app.store, ReleasePlatform::Macos).await? {
+        let api_url = configured
+            .strip_suffix("/latest")
+            .map(|root| format!("{root}/tags/v{}", active.version))
+            .unwrap_or_else(|| configured.to_owned());
+        let assets = github_assets(&api_url).await?;
+        // A companion installer is published for the same verified active ZIP release.
+        if !assets.iter().any(|asset| {
+            !asset.installer
+                && asset.platform == ReleasePlatform::Macos
+                && asset.version == active.version
+                && asset.sha256 == active.sha256
+                && asset.size_bytes == active.size_bytes
+        }) {
+            return Ok(None);
+        }
+        return Ok(assets
+            .into_iter()
+            .find(|asset| asset.installer && asset.version == active.version));
     }
-    Ok(assets
-        .into_iter()
-        .find(|asset| asset.installer && asset.version == active.version))
+    let assets = github_assets(configured).await?;
+    Ok(assets.into_iter().find(|asset| asset.installer))
 }
 
 async fn macos_installer_metadata(State(app): State<App>) -> Result<Json<Availability>, NoteError> {
@@ -548,8 +549,9 @@ fn attach_download_headers(response: &mut Response, filename: &str, sha256: &str
         if let Ok(etag) = HeaderValue::from_str(&format!("\"{sha256}\"")) {
             response_headers.insert(header::ETAG, etag);
         }
+        let ascii_name = filename.replace(['"', '\\', '\r', '\n'], "_");
         let disposition = format!(
-            "attachment; filename*=UTF-8''{}",
+            "attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{}",
             url::form_urlencoded::byte_serialize(filename.as_bytes())
                 .collect::<String>()
                 .replace('+', "%20")
@@ -590,7 +592,11 @@ async fn stream_github_asset(
         },
         parsed,
     );
-    if let Some(range) = headers.get(header::RANGE) {
+    let expected_etag = format!("\"{}\"", gh.sha256);
+    let if_range_matches = headers
+        .get(header::IF_RANGE)
+        .is_none_or(|v| v.as_bytes() == expected_etag.as_bytes());
+    if if_range_matches && let Some(range) = headers.get(header::RANGE) {
         req = req.header(header::RANGE, range);
     }
     let upstream = req
