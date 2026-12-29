@@ -1,3 +1,20 @@
+## [2.15.0] - 2026-12-29
+
+### 🚀 Features
+
+- *(tasks)* Add deterministic multi-stage AI extraction and closed-catalog semantic linking (#60)
+
+### 🐛 Bug Fixes
+
+- *(downloads)* Serve macOS DMG installer from GitHub fallback when FSM is inactive
+- *(tasks)* Pass model_id to cortex-t0 and supply current ICT date for AI task drafts
+- *(downloads)* Add legacy filename Content-Disposition and If-Range validation
+- *(tasks)* Match owner UUIDs without hyphen sensitivity to prevent duplicate Annotations workspaces
+
+### ⚙️ Miscellaneous Tasks
+
+- *(gitflow)* Back-merge v2.14.0 into development
+- *(gitflow)* Back-merge v2.14.0 into feature/main
 ## [2.14.0] - 2026-12-26
 
 ### Features
@@ -79,29 +96,29 @@
 
 - Correct temporary Cortex SSE acceptance, durable execution recovery, cancellation and owner/app-scoped cleanup for explicit note questions. Save private drafts through immutable content-addressed Couch writes and clear terminal prompt text.
 
-## 2.5.1 — 2026-12-10
+## 2.5.1 - 2026-12-10
 
 - Add opt-in immutable training-feedback v2 reviewed recognition language and independent translation metadata. Preserve v1 defaults, original run/model/source provenance, immutable retry intent, and received-versus-approved training gates.
 - Retain the live filtered Original3/Typed2 formats and mixed-client protection delivered in2.5.0; new note and feedback formats remain opt-in.
 
-## 2.4.2 — 2026-12-10
+## 2.4.2 - 2026-12-10
 
 - Accept an optional x-room-expires-at transport guard for Instant reads, edits and file operations. Bind the request store to that generation inside every read and CAS retry, including a replacement between read and atomic commit.
 - Return room_expired for stale generations so a device clock behind the server cannot insert an old draft into a replacement room. Requests without the header retain compatibility; persisted room and document schemas are unchanged.
 - Validate stale polling, item/room edits, malformed headers and the replacement/CAS race alongside the existing lifecycle and ownership regressions.
 
-## 2.4.1 — 2026-12-10
+## 2.4.1 - 2026-12-10
 
 - Bind an Instant room generation to its optional authenticated creator, keeping manager identity out of public room payloads. Add an owner-checked manager metadata route for existing visitor telemetry reads.
 - Anonymous rooms remain open without login and cannot be claimed by knowing a code; replacements receive a new creator identity and live rooms remain protected from overwrite. No visitor collection or note schema change.
 
-## 2.4.0 — 2026-12-10
+## 2.4.0 - 2026-12-10
 
 - Support opt-in note-original v2 standalone tables with strict typed-cell and rich-text validation. Keep v1 immutable and default; v2 publication requires make_default=false.
 - Reject content saves and operations that omit or downgrade an existing newer representation version, preserving revision conflict checks and metadata-only compatibility.
 - Cover mixed-client v1/v2 persistence, opaque roundtrips and malformed table data. No document bulk migration.
 
-## 2.3.2 — 2026-12-10
+## 2.3.2 - 2026-12-10
 
 - Resolve a dedicated Annotations destination for ordinary chart creators and enforce the gateway-verified administrator distinction at the Notes boundary.
 - Force the Annotations source identity, retain existing request digests/retry keys, and forward verified admin authority to Reports without trusting request-body roles.

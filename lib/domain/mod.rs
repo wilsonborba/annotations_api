@@ -19,6 +19,7 @@ pub mod rooms;
 pub mod schemas;
 pub mod stroke_samples;
 pub mod task_cards;
+pub mod task_linker;
 pub mod tasks;
 pub mod training;
 pub mod transcriptions;
