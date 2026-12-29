@@ -10,16 +10,27 @@ use axum::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{BytesRejection, PathRejection, QueryRejection},
     },
-    http::StatusCode,
-    response::{IntoResponse, Response},
+    http::{HeaderValue, StatusCode},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{get, post},
 };
+use futures_util::stream;
 use serde_json::{Value, json};
+use std::{
+    convert::Infallible,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::mpsc;
 
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/tasks", get(list).post(create))
         .route("/tasks/ai-extract", post(ai_extract))
+        .route("/tasks/ai-extract/stream", post(ai_extract_stream))
         .route("/tasks/drafts", get(list_drafts))
         .route(
             "/tasks/drafts/{draft_id}",
@@ -187,6 +198,112 @@ async fn ai_extract(
         "AI task draft created.",
         task_cards::ai_extract(&app.store, &owner, &body).await,
     )
+}
+
+struct ExtractCancelGuard {
+    store: crate::dal::Store,
+    owner: String,
+    active_ids: Arc<Mutex<Option<(String, String)>>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for ExtractCancelGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.task.take() {
+            handle.abort();
+        }
+        let ids = self
+            .active_ids
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some((sid, oid)) = ids {
+            let store = self.store.clone();
+            let owner = self.owner.clone();
+            tokio::spawn(async move {
+                let _ = store.cortex.cancel_output(&owner, &sid, &oid).await;
+                let _ = store.cortex.delete_chat(&owner, &sid).await;
+            });
+        }
+    }
+}
+
+async fn ai_extract_stream(
+    State(app): State<App>,
+    owner: Result<Owner, NoteError>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Owner(owner) = match owner {
+        Ok(owner) => owner,
+        Err(error) => return draft_error(error),
+    };
+    let body = match read_bytes(body) {
+        Ok(body) => body,
+        Err(error) => return draft_error(error),
+    };
+
+    let (tx, rx) = mpsc::unbounded_channel::<Event>();
+    let active_ids: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
+    let store = app.store.clone();
+    let task_owner = owner.clone();
+    let task_ids = Arc::clone(&active_ids);
+    let progress_tx = tx.clone();
+
+    let handle = tokio::spawn(async move {
+        let progress_cb: task_cards::ExtractProgressCallback = Arc::new(move |ev| {
+            if let Ok(payload) = serde_json::to_string(&ev) {
+                let _ = progress_tx.send(Event::default().event("progress").data(payload));
+            }
+        });
+        let result = task_cards::ai_extract_with_progress(
+            &store,
+            &task_owner,
+            &body,
+            Some(progress_cb),
+            Some(task_ids),
+        )
+        .await;
+        match result {
+            Ok(data) => {
+                let envelope = json!({
+                    "message": { "code": "draft_created", "text": "AI task draft created." },
+                    "data": data,
+                });
+                let _ = tx.send(Event::default().event("draft").data(envelope.to_string()));
+            }
+            Err(error) => {
+                let envelope = json!({
+                    "message": { "code": error.code, "text": error.message },
+                    "data": Value::Null,
+                });
+                let _ = tx.send(Event::default().event("error").data(envelope.to_string()));
+            }
+        }
+    });
+
+    let guard = ExtractCancelGuard {
+        store: app.store.clone(),
+        owner,
+        active_ids,
+        task: Some(handle),
+    };
+
+    let sse_stream = stream::unfold((rx, guard), |(mut rx, guard)| async move {
+        rx.recv()
+            .await
+            .map(|event| (Ok::<Event, Infallible>(event), (rx, guard)))
+    });
+
+    let mut response = Sse::new(sse_stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(5)))
+        .into_response();
+    response
+        .headers_mut()
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
+    response
+        .headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn list_drafts(
